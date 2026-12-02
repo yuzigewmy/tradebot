@@ -25,7 +25,7 @@ from .perpetual_router import (AUTO_REGIME_POLICY, AUTO_REGIME_STRATEGY,
 from .perpetual_history import OkxHistory
 from .perpetual_market import CHANNELS, HISTORY_LIMIT, OKX_CANDLES_WS, MarketError, closed_windows, history, instrument_rules, now_ms, parse_candle, quote
 from .perpetual_outcomes import SignalOutcomes, entry_second
-from .perpetual_regime_terms import FIXED_COOLDOWN_MINUTES, fixed_signal_candidate
+from .perpetual_regime_terms import FIXED_COOLDOWN_MINUTES, FIXED_ENTRY_WINDOW, fixed_signal_candidate
 from .perpetual_review import refresh_candidate, review_event, review_setup, review_timeout
 from .perpetual_strategy import PROFILES, detect_setup, detect_trend_setup, exits_touched, priced_candidate, signal_cooldown
 from .perpetual_trade import TradeAgent
@@ -373,15 +373,22 @@ class PerpetualMonitor:
                 self.review_state.update(status="wait", note="上一条信号仍在冷却期")
                 return
         self.review_state.update(status="reviewing", note="核对入场时间与一档盘口深度")
-        market_quote = await self.get_quote()
-        if self.latest_job is not job:
-            return
-        self.last_quote = market_quote
-        published_at = self.now()
-        candidate, reason = self.fixed_candidate(policy, setup, market_quote, published_at)
-        if candidate is None:
-            self.review_state.update(status="wait", note=reason)
-            return
+        deadline = entry_at + FIXED_ENTRY_WINDOW
+        while True:
+            market_quote = await self.get_quote()
+            if self.latest_job is not job:
+                return
+            self.last_quote = market_quote
+            published_at = self.now()
+            candidate, reason = self.fixed_candidate(policy, setup, market_quote, published_at)
+            if candidate is not None:
+                break
+            if entry_at <= market_quote["ticker_at"] <= published_at or published_at + 500 >= deadline:
+                self.review_state.update(status="wait", note=reason)
+                return
+            await asyncio.sleep(0.5)
+            if self.latest_job is not job:
+                return
         signal = {**candidate, "instrument": self.instrument, "published_at": published_at,
                   "id": f"{self.instrument}:{end}:{policy.policy_id}", "event": job, "trigger_candle": job["trigger_candle"],
                   "verified_quote": market_quote, "model_review": None}
