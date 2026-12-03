@@ -27,3 +27,16 @@ git fetch origin 与 git merge-base --is-ancestor origin/main HEAD 验证基于�
 对 BinanceFutures.fills()/funding()（空范围、同毫秒 1000 条翻页、跨多周窗口）、WechatBridge 510 条推送裁剪与快速关闭、以及多线程并发访问 TestClient + UserStore 写锁执行了终止性与并发阻塞压测，均无死锁、无事件循环阻塞、无死循环。
 新增函数/定义 AST 扫描：
 扫描全部 16 个修改的 src/ 模块与 9 个 web/ 文件，仅新增 1 个必要函数 is_admin_only_path（位于 web_auth.py，供 safe_next_path 与 api.local_origin 共同调用，同时保留原有 is_account_path 保持向后兼容），无任何非必要新增函数、类、方法或常量定义。
+
+---
+20261203（追加修复 · 提交 064a325）
+一、修复摘要（B17–B21）
+B17 账户页 409/403 终止轮询与状态文案修正：在 web/account.js 中，poll() 收到配置级不可恢复的 HTTP 409/403 后立即停止后续定时轮询，避免 BINANCE_FUTURES_MODE=off 模式下持续每 5 秒刷屏 409；同步修正首次加载即失败时右上角拼接出现「数据更新暂停 · 正在读取账户」的文案矛盾，409/403 明确展示「当前未连接币安合约钱包」/「无权读取账户数据」，临时异常在初始态显示「数据更新暂停」并继续重试。
+B18 研究模式历史信号 stop_anchor 启动兼容：与 B01（BinanceTrade）对齐，在 src/spot_agent/perpetual_trade.py 的 TradeAgent.__init__ 中安全读取可选 stop_anchor，在 observe() 中对缺失 stop_anchor 的历史信号返回 None，防止 live_monitors 启动恢复旧版 perpetual-signals.jsonl 时抛 KeyError 阻断服务启动，同时不影响该历史单的正常结案与通知推送。
+B19 未开启认证时 /login 默认落点修正：在 src/spot_agent/web_auth.py 中，关闭账号认证（WEB_AUTH 未启用）访问 GET /login 或 POST /api/auth/login 且未传 next 时，按 binance_mode 决定默认落点（demo/live 跳 /account，研究模式 off 跳 /），消除研究模式下直接访问 /login 落入 /account 409 报错页的问题；开启认证时的管理员默认落点维持 /account，与现有单测完全兼容。
+B20 非管理员 RBAC 静态管理页路径归一化与界面链接收敛：在 src/spot_agent/web_auth.py 的 is_admin_only_path() 使用 posixpath.normpath(...).lower() 归一化路径，封堵 Windows/macOS 大小写不敏感文件系统下 /static/Account.html、/static/WECHAT.html、/static//account.html、/static/./account.html 等绕过；同步更新 web/login.js 大小写校验，并在 web/auto-trade.js 与 web/styles.css 中对非管理员态收敛「微信机器人」外链避免误点跳回首页。
+B21 现货研判工具栏交互与窄屏排版修正：在 web/app.js 切换为合成演示数据（synthetic）时自动禁用无关的「交易所」下拉框并在切回真实行情时恢复；在 web/styles.css 适当放宽 .toolbar label 最小宽度（148px -> 164px）消除窄视口下「交易所真实行情」裁切；同步更新各页面静态资源版本参数 ?v= 避免浏览器缓存旧脚本。
+二、兼容性、阻塞与 AST 验证结果
+回归与兼容测试：在 tests/test_perpetual_trade.py 与 tests/test_web_auth.py 补充 B18–B20 回归用例，全仓执行 pytest 共 108 passed, 0 failed；compileall、node --check web/*.js、git diff --check 及 git merge-base --is-ancestor origin/main HEAD 全通过，无冲突、无阻塞。
+实机重启验证：重启本机 uvicorn 服务（127.0.0.1:8765）并通过浏览器回归验证，确认 /account 仅触发 1 次初始 409 即彻底停止轮询且状态文案准确、/login 默认跳转首页 /、首页 synthetic 模式下交易所下拉禁用且窄屏文字无裁切，后端运行日志零异常。
+新增函数/定义 AST 扫描：扫描本次修改的 2 个 src/ 模块与 4 个 web/ 脚本，新增函数/类/方法/顶层常量均为 0（added=set(), removed=set()），无任何重复定义。
