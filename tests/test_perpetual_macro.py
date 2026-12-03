@@ -76,3 +76,4 @@ def test_macro_a1_triggers_1d_donchian_breakout_on_daily_close():
     assert setup["side"] == "long"
     assert setup["timeframe"] == "1d"
     assert setup["hold_minutes"] == 720 * 60
+    assert setup["stop_anchor"] > 0

@@ -11,10 +11,10 @@
     .then((res) => (res.ok ? res.json() : null))
     .then((data) => {
       if (!data) return;
-      const accountLink = nav.querySelector('a[href="/account"]');
+      const adminLinks = nav.querySelectorAll('a[href="/account"], a[href="/wechat"]');
       if (data.can_view_account === false) {
         document.documentElement.classList.add("role-member");
-        if (accountLink) accountLink.remove();
+        adminLinks.forEach((link) => link.remove());
       } else {
         document.documentElement.classList.remove("role-member");
       }

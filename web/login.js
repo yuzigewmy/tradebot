@@ -110,7 +110,15 @@
       const data = await res.json();
       if (data.authenticated && data.enabled) {
         const fallback = data.can_view_account ? "/account" : "/";
-        const dest = nextTarget.startsWith("/") && !nextTarget.startsWith("//") ? nextTarget : fallback;
+        const cleanNext = nextTarget.split("?")[0].replace(/\/+$/, "") || "/";
+        const lowerNext = cleanNext.replace(/\/+/g, "/").toLowerCase();
+        const adminOnly = cleanNext === "/account" || cleanNext.startsWith("/account/")
+          || cleanNext === "/wechat" || cleanNext.startsWith("/wechat/")
+          || lowerNext === "/static/account.html" || lowerNext === "/static/wechat.html";
+        const validNext = nextTarget.startsWith("/") && !nextTarget.startsWith("//")
+          && !nextTarget.includes("\\") && !cleanNext.startsWith("/login")
+          && !cleanNext.startsWith("/api/") && (data.can_view_account || !adminOnly);
+        const dest = validNext ? nextTarget : fallback;
         window.location.replace(dest);
         return;
       }

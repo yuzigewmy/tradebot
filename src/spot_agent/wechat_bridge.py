@@ -98,9 +98,14 @@ class WechatBridge:
     def start(self):
         if self.binding is not None and not self.binding.expired:
             self.transport = "connecting"
-            self.poll_task = asyncio.create_task(self.poll(self.binding))
-            self.send_task = asyncio.create_task(self.deliver(self.binding))
-            self.trade_task = asyncio.create_task(self.deliver_trades(self.binding))
+            self.poll_task = asyncio.create_task(self.poll(self.binding), name="wechat-poll")
+            self.send_task = asyncio.create_task(self.deliver(self.binding), name="wechat-deliver")
+            self.trade_task = asyncio.create_task(self.deliver_trades(self.binding), name="wechat-deliver-trades")
+            for task in (self.poll_task, self.send_task, self.trade_task):
+                task.add_done_callback(
+                    lambda t: log.error("微信后台任务 %s 异常退出", t.get_name(), exc_info=t.exception())
+                    if not t.cancelled() and t.exception() is not None else None
+                )
 
     async def close(self):
         await stop_task(self.pair_task)
@@ -307,10 +312,13 @@ class WechatBridge:
                         log.warning("微信持仓通知 %s 待重试（%s）", notice.key, type(error).__name__)
                         break
                     delivery["delivered"] = True
+                    delivered = [k for k, v in self.trade_outbox.items() if v["delivered"]]
+                    for key in delivered[:-500]:
+                        del self.trade_outbox[key]
                     dump(self.trade_path, self.trade_outbox)
                     self.delivery = {"at": now_ms(), "status": "sent", "instrument": notice.instrument}
                     if notice.agent_id == "system":
-                        self.conversation.append((f"[系统通知：{notice.title}]", notice.text))
+                        self.conversation.append((f"[系统通知：{notice.result}]", notice.text))
             try:
                 await asyncio.wait_for(self.trade_ready.wait(), 5)
             except TimeoutError:

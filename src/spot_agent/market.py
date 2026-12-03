@@ -66,7 +66,7 @@ def fetch_market(exchange_id, symbol, count=600):
             "fetchOHLCV": {"timezone": "UTC"},
         },
     }
-    proxies = {k: v for k, env in (("http", "HTTP_PROXY"), ("https", "HTTPS_PROXY")) if (v := os.environ.get(env))}
+    proxies = {k: v for k, env in (("http", "HTTP_PROXY"), ("https", "HTTPS_PROXY")) if (v := os.environ.get(env) or os.environ.get(env.lower()))}
     if proxies:
         config["proxies"] = proxies
     exchange = getattr(ccxt, exchange_id)(config)
@@ -101,16 +101,17 @@ def demo_market(symbol, as_of=None):
     end = as_of // TIMEFRAMES["1h"] * TIMEFRAMES["1h"]
     start = (end // TIMEFRAMES["1d"] - 620) * TIMEFRAMES["1d"]
     timestamps = np.arange(start, end, TIMEFRAMES["1h"], dtype=np.int64)
-    rng = np.random.default_rng(42 if symbol == "BTC/USDT" else 73)
+    seed, base_price, vol_mean = {"BTC/USDT": (42, 65000, 4), "ETH/USDT": (73, 2800, 6), "SOL/USDT": (97, 160, 7)}.get(symbol, (73, 2800, 6))
+    rng = np.random.default_rng(seed)
     index = np.arange(len(timestamps))
     returns = rng.normal(0.000015, 0.003, len(index)) + np.sin(index / 70) * 0.00025
-    close = (65000 if symbol == "BTC/USDT" else 2800) * np.exp(np.cumsum(returns))
+    close = base_price * np.exp(np.cumsum(returns))
     opening = np.r_[close[0], close[:-1]]
     spread = rng.uniform(0.0005, 0.003, len(index))
     df = pd.DataFrame({
         "open": opening, "high": np.maximum(opening, close) * (1 + spread),
         "low": np.minimum(opening, close) * (1 - spread), "close": close,
-        "volume": rng.lognormal(4 if symbol == "BTC/USDT" else 6, 0.5, len(index)),
+        "volume": rng.lognormal(vol_mean, 0.5, len(index)),
     }, index=pd.to_datetime(timestamps, unit="ms", utc=True))
     frames = {}
     for timeframe in SPOT_TIMEFRAMES:

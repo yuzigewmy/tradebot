@@ -1,0 +1,42 @@
+20261203
+一、修复摘要
+P0 致命缺陷（B01–B05）
+B01 stop_anchor 契约补全与历史单防护：为 perpetual_dedicated.py 四个专属策略与 perpetual_macro.py 补回有限浮点 stop_anchor；在 binance_execution.py 仅对包含 stop_anchor 的记录启动 BinancePositionReview，防止历史未结案单重启崩溃。
+B02 SOL 空单负止盈与全策略有效价护栏：在 perpetual_dedicated.py 对空单目标跌幅封顶 0.70 * entry（保留多头 12R 逻辑），并在 perpetual_dedicated.py、perpetual_macro.py、perpetual_dual.py、perpetual_router.py、perpetual_regime_terms.py 统一校验 stop/target/risk/reward > 0。
+B03 长持仓成交分段与资金费翻页：在 binance_sdk.py 将 fills() 改为 6 天切片并支持同毫秒 from_id 翻页与按 id 去重排序，funding() 显式传 limit=1000 翻页去重；binance_execution.py 资金费查询起点改为 opened_at 并过滤 [opened_at, ended + 5000]。
+B04 微信通知协程崩溃修复：修复 wechat_bridge.py 中 notice.title -> notice.result，为后台任务挂载异常回调日志，并对 trade-notices.json 保留最近 500 条已送达记录。
+B05 管理员 RBAC 隔离：在 web_auth.py 与 api.py 拦截非管理员访问 /account*、/api/account*、/static/account.html、/wechat*、/api/wechat*、/static/wechat.html 及 POST /api/perpetual/*/start|stop；同步在 auth-nav.js、styles.css、perpetual.js 与 auto-trade.js 完成前端同步与 403 降级。
+P1 高危缺陷（B06–B10）
+B06 移动止损基差核验与原子可恢复状态机：binance_execution.py 撤单前同时核验 mark 与最新成交价 last，通过 pending_stop 状态支持已触发退出与重启恢复，同时兼容 stop_rev >= 1000 不超过 36 字符上限。
+B07 时钟偏移 recv_window 与陈旧盘口重试：binance_execution.py 补偿 market.offset，盘口时间戳陈旧且仍在窗口内时自动重试而非立即判未成交。
+B08 冷却期按前单计算与按合约分桶日志：perpetual_monitor.py 与 perpetual_outcomes.py 按合约分桶保留 120 条记录，冷却期优先读取 previous["cooldown_minutes"]。
+B09 永续监控循环异常防护：perpetual_monitor.py 与 perpetual_monitor.py 增加 job is None 防护并捕获 json.JSONDecodeError。
+B10 lifespan 闭包竞态消除：api.py 提前绑定 bridge = None 并缓冲启动期早期信号/持仓通知，待 bridge 初始化后立即排空转发。
+P2 中危与前端交互（B11–B16）
+B11：web_auth.py 修复 login_redirect_url 多参转义、UserStore 写锁（scrypt 哈希置于锁外）与临时文件清理、纯空格昵称校验、关闭认证拒绝注册、显式 approved 校验及限流器空桶回收。
+B12：agent.py 补充 SSE EOF 残留缓冲解析。
+B13：perpetual_history.py 归档拉取补齐 SOL-USDT，缓存写入改用 NamedTemporaryFile 并在失败时清理。
+B14：perpetual_paper.py 增加 max_notional_multiple 上限并在专属/宏观/路由模拟盘透传。
+B15：market.py 区分 SOL/USDT 演示行情并兼容小写代理环境变量；index.html 增加 SOL/USDT 选项。
+B16：修复 perpetual.js 空 K 线/首拉失败报错、wechat.js 轮询与点击互斥及错误横幅自动清除、login.js next 校验、account.js/app.js/perpetual.js/auto-trade.js/wechat.js 401 统一跳转登录，以及 perpetual_dedicated.py BTC D3 双引擎独立方向展示。
+注：account_api.py 的 order_plan 固定预算参考与本机访问限制（P3-1、B16-6）按现有单测锁定安全/口径保持不变。
+二、推送前验证与扫描结果
+回归测试：全仓执行 pytest（覆盖 B01–B16 新增回归测试），107 passed, 0 failed；全量 Python 字节码编译 compileall 通过；全量前端脚本 node --check web/*.js 通过。
+冲突与阻塞检查：
+git fetch origin 与 git merge-base --is-ancestor origin/main HEAD 验证基于最新 origin/main 无冲突；git diff --check 与冲突标记扫描全通过。
+对 BinanceFutures.fills()/funding()（空范围、同毫秒 1000 条翻页、跨多周窗口）、WechatBridge 510 条推送裁剪与快速关闭、以及多线程并发访问 TestClient + UserStore 写锁执行了终止性与并发阻塞压测，均无死锁、无事件循环阻塞、无死循环。
+新增函数/定义 AST 扫描：
+扫描全部 16 个修改的 src/ 模块与 9 个 web/ 文件，仅新增 1 个必要函数 is_admin_only_path（位于 web_auth.py，供 safe_next_path 与 api.local_origin 共同调用，同时保留原有 is_account_path 保持向后兼容），无任何非必要新增函数、类、方法或常量定义。
+
+---
+20261203（追加修复 · 提交 064a325）
+一、修复摘要（B17–B21）
+B17 账户页 409/403 终止轮询与状态文案修正：在 web/account.js 中，poll() 收到配置级不可恢复的 HTTP 409/403 后立即停止后续定时轮询，避免 BINANCE_FUTURES_MODE=off 模式下持续每 5 秒刷屏 409；同步修正首次加载即失败时右上角拼接出现「数据更新暂停 · 正在读取账户」的文案矛盾，409/403 明确展示「当前未连接币安合约钱包」/「无权读取账户数据」，临时异常在初始态显示「数据更新暂停」并继续重试。
+B18 研究模式历史信号 stop_anchor 启动兼容：与 B01（BinanceTrade）对齐，在 src/spot_agent/perpetual_trade.py 的 TradeAgent.__init__ 中安全读取可选 stop_anchor，在 observe() 中对缺失 stop_anchor 的历史信号返回 None，防止 live_monitors 启动恢复旧版 perpetual-signals.jsonl 时抛 KeyError 阻断服务启动，同时不影响该历史单的正常结案与通知推送。
+B19 未开启认证时 /login 默认落点修正：在 src/spot_agent/web_auth.py 中，关闭账号认证（WEB_AUTH 未启用）访问 GET /login 或 POST /api/auth/login 且未传 next 时，按 binance_mode 决定默认落点（demo/live 跳 /account，研究模式 off 跳 /），消除研究模式下直接访问 /login 落入 /account 409 报错页的问题；开启认证时的管理员默认落点维持 /account，与现有单测完全兼容。
+B20 非管理员 RBAC 静态管理页路径归一化与界面链接收敛：在 src/spot_agent/web_auth.py 的 is_admin_only_path() 使用 posixpath.normpath(...).lower() 归一化路径，封堵 Windows/macOS 大小写不敏感文件系统下 /static/Account.html、/static/WECHAT.html、/static//account.html、/static/./account.html 等绕过；同步更新 web/login.js 大小写校验，并在 web/auto-trade.js 与 web/styles.css 中对非管理员态收敛「微信机器人」外链避免误点跳回首页。
+B21 现货研判工具栏交互与窄屏排版修正：在 web/app.js 切换为合成演示数据（synthetic）时自动禁用无关的「交易所」下拉框并在切回真实行情时恢复；在 web/styles.css 适当放宽 .toolbar label 最小宽度（148px -> 164px）消除窄视口下「交易所真实行情」裁切；同步更新各页面静态资源版本参数 ?v= 避免浏览器缓存旧脚本。
+二、兼容性、阻塞与 AST 验证结果
+回归与兼容测试：在 tests/test_perpetual_trade.py 与 tests/test_web_auth.py 补充 B18–B20 回归用例，全仓执行 pytest 共 108 passed, 0 failed；compileall、node --check web/*.js、git diff --check 及 git merge-base --is-ancestor origin/main HEAD 全通过，无冲突、无阻塞。
+实机重启验证：重启本机 uvicorn 服务（127.0.0.1:8765）并通过浏览器回归验证，确认 /account 仅触发 1 次初始 409 即彻底停止轮询且状态文案准确、/login 默认跳转首页 /、首页 synthetic 模式下交易所下拉禁用且窄屏文字无裁切，后端运行日志零异常。
+新增函数/定义 AST 扫描：扫描本次修改的 2 个 src/ 模块与 4 个 web/ 脚本，新增函数/类/方法/顶层常量均为 0（added=set(), removed=set()），无任何重复定义。

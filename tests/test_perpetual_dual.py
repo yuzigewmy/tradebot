@@ -118,7 +118,8 @@ def test_binance_trade_uses_risk_sizing_and_trails_stop_safely(tmp_path, monkeyp
             return now
 
         async def quote(self, inst):
-            return {"bid": 1999.9, "ask": 2000.0, "last": 2000.0, "mark": 2000.0,
+            px = float(position["markPrice"])
+            return {"bid": px - 0.1, "ask": px, "last": px, "mark": px,
                     "ask_size": 5.0, "bid_size": 5.0, "ticker_at": now}
 
     monkeypatch.setattr("spot_agent.binance_execution.now_ms", lambda: now)

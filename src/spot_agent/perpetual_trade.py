@@ -90,12 +90,15 @@ class TradeAgent:
         self.entry, self.stop, self.target = (d(signal[key]) for key in ("entry", "stop_loss", "take_profit"))
         self.entry_at, self.cutoff = entry_second(signal), signal.get("exit_at")
         self.risk = abs(self.entry - self.stop)
-        self.anchor = d(signal["event"]["setup"]["stop_anchor"])
+        anchor = signal.get("event", {}).get("setup", {}).get("stop_anchor")
+        self.anchor = d(anchor) if anchor is not None else None
         self.peak, self.structure_breaks = d(0), 0
         self.recent = deque(maxlen=5)
         self.notified = set()
 
     def observe(self, rows):
+        if self.anchor is None:
+            return None
         prospect = None
         for row in rows:
             start, _, high, low, close, volume = row

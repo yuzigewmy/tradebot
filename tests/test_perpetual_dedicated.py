@@ -98,3 +98,45 @@ def test_eth_wide_supertrend_and_sol_daily_supertrend():
     assert setup_sol["side"] == "long"
     assert DEDICATED_PROFILES[SOL_DAILY_ST30].leverage == Decimal("10")
     assert DEDICATED_PROFILES[SOL_DAILY_ST30].max_stop_pct == 0.085
+
+
+def test_dedicated_stop_anchor_sol_short_positive_target_and_engine_sides():
+    import math
+    from spot_agent.perpetual_market import InstrumentRules
+    from spot_agent.perpetual_paper import PaperAccount, d
+
+    end = 1795500000000 // TIMEFRAMES["1d"] * TIMEFRAMES["1d"]
+    # Divergent 4H (bearish) vs 1D (bullish) on BTC_SQUEEZE_DON14
+    d1_up = _bars("1d", 160, end, start_price=100.0, step=0.4, spread=0.5)
+    h4_down = _bars("4h", 160, end, start_price=220.0, step=-0.3, spread=0.5)
+    btc_d3 = dedicated_setup({"4h": h4_down, "1d": d1_up}, BTC_SQUEEZE_DON14)
+    assert math.isfinite(btc_d3["stop_anchor"])
+    assert btc_d3["engines"][0]["side"] == "short"
+    assert btc_d3["engines"][1]["side"] == "long"
+
+    # SOL short with high ATR (>3.33% of price) must stay positive and respect 70% drop cap
+    d1_sol = _bars("1d", 160, end, start_price=100.0, step=0.6, spread=6.0)
+    sbase = d1_sol[-2][4]
+    d1_sol[-1][1:5] = [sbase, sbase + 2.0, sbase - 45.0, sbase - 40.0]
+    h4_sol = _bars("4h", 160, end, start_price=150.0, step=-0.1, spread=1.0)
+    sol_short = dedicated_setup({"4h": h4_sol, "1d": d1_sol}, SOL_DAILY_ST30)
+    assert sol_short["strategy"] == SOL_DAILY_ST30 and sol_short["side"] == "short"
+    assert math.isfinite(sol_short["stop_anchor"])
+
+    rules = BinanceRules(Decimal("0.01"), Decimal("0.01"), Decimal("0.01"), Decimal("1000"), Decimal("5"))
+    now = end + TIMEFRAMES["1m"] + 1000
+    px = sol_short["close"]
+    quote = {"bid": px - 0.05, "ask": px + 0.05, "last": px, "mark": px,
+             "bid_size": 100.0, "ask_size": 100.0, "ticker_at": now, "funding_at": now + 60_000}
+    cand, issue = dedicated_signal_candidate("SOL-USDT-SWAP", SOL_DAILY_ST30, sol_short, quote, rules, now, binance=True)
+    assert issue is None
+    assert 0 < cand["take_profit"] < cand["entry"] < cand["stop_loss"]
+    assert cand["take_profit"] >= cand["entry"] * 0.29
+
+    # PaperAccount enforces max_notional_multiple
+    okx_rules = InstrumentRules(*map(d, ("0.01", "1", "1", "1", "10000", "0.004", "100")))
+    acct = PaperAccount({"SOL": okx_rules}, cash=d(1000), leverage=d(10), risk=d("0.09"), max_notional_multiple=d(7))
+    paper_cand = {"side": "long", "strategy": SOL_DAILY_ST30, "closed_at": end,
+                  "stop_loss": 99.5, "take_profit": 110.0, "risk_per_unit": 0.6}
+    assert acct.enter("SOL", paper_cand, {"ask": 100, "ask_size": 10000, "mark": 100}, now) == "entered"
+    assert acct.positions["SOL"].base * d(100) <= d(1000) * d(7)

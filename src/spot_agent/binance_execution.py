@@ -126,7 +126,7 @@ class BinanceTrade:
 
     def protection_ids(self):
         rev = self.state.get("stop_rev")
-        stop_id = f"{self.prefix}-stop-r{rev}" if rev else self.protections["stop"]
+        stop_id = (f"{self.prefix}-stop-r{rev}" if rev < 1000 else f"{self.prefix[:24]}-s{rev}") if rev else self.protections["stop"]
         return {"stop": stop_id, "target": self.protections["target"]}
 
     def save(self, **fields):
@@ -203,11 +203,33 @@ class BinanceTrade:
         stop, liquidation = d(self.state.get("active_stop", self.signal["stop_loss"])), d(position["liquidationPrice"])
         if liquidation > 0 and (stop <= liquidation if self.long else stop >= liquidation):
             return await self.close_position(abs(position_qty), "实际强平价已越过计划止损")
-        await self.protect(position, abs(position_qty))
-        if self.state.get("protected") and not self.state.get("close_reason"):
+        if not self.state.get("pending_stop"):
+            await self.protect(position, abs(position_qty))
+        if self.state.get("protected") and not self.state.get("close_reason") and not self.state.get("pending_stop"):
             await self.maybe_trail_stop(position, abs(position_qty))
+        if pending := self.state.get("pending_stop"):
+            algo = await self.sdk.call("algo", pending["old_id"])
+            if algo is not None and algo["algoStatus"] in {"TRIGGERING", "TRIGGERED", "FINISHED"}:
+                self.save(pending_stop=None)
+                return
+            if algo is not None and algo["algoStatus"] not in ALGO_DONE:
+                canceled = await self.sdk.call("cancel", pending["old_id"])
+                if canceled is None:
+                    algo = await self.sdk.call("algo", pending["old_id"])
+                    if algo is not None and algo["algoStatus"] in {"TRIGGERING", "TRIGGERED", "FINISHED"}:
+                        self.save(pending_stop=None)
+                        return
+            brackets = {k: v for k, v in self.state.get("brackets", {}).items() if k != "stop"}
+            self.save(pending_stop=None, stop_rev=pending["rev"], active_stop=pending["price"], brackets=brackets)
+            await self.protect(position, abs(position_qty))
+            if not self.state.get("close_reason"):
+                verb = "上移" if self.long else "下移"
+                mark_ref = pending.get("mark", position.get("markPrice", pending["price"]))
+                self.notice(f"trail_{pending['rev']}", "成功",
+                            f"止损已{verb}至 {d(pending['price']):f} USDT 锁定保护（当前标记价 {d(mark_ref):f}）。")
         if (self.state.get("protected") and not self.state.get("close_reason")
-                and self.advice is None and self.model is not None and model_configured()):
+                and self.advice is None and self.model is not None and model_configured()
+                and "stop_anchor" in self.signal.get("event", {}).get("setup", {})):
             record = self.signal | {"entry": float(position["entryPrice"]), "published_at": order["updateTime"],
                                     "execution_label": self.label}
             worker = BinancePositionReview(record, None, self.market, self.model, self.notify)
@@ -240,17 +262,20 @@ class BinanceTrade:
         remaining = min(5000, self.signal["expires_at"] - now - 800)
         if remaining <= 0 or now >= self.signal["expires_at"] - 500:
             return self.finish({"status": "entry_expired"}, "失败", "报价核验结束时已过入场窗口。")
+        recv_window = min(5000, max(remaining, max(0, getattr(self.market, "offset", 0)) + 1500))
         if quantity is None:
             return self.finish({"status": "entry_rejected"}, "失败",
                                f"{margin_budget:f} USDT 保证金预算对应的仓位不符合币安数量或最小名义额限制。")
+        if not -500 <= now - quote["ticker_at"] <= 2000:
+            if now < self.signal["expires_at"] - 3000:
+                return
+            return self.finish({"status": "entry_unfilled"}, "失败", "当前币安盘口时间戳陈旧，无法按计划限价入场。")
         book_quantity = d(quote["ask_size" if self.long else "bid_size"])
-        if (book_quantity < quantity or not low < last < high
-                or (ask > limit if self.long else bid < limit)
-                or not -500 <= self.market.now() - quote["ticker_at"] <= 2000):
+        if book_quantity < quantity or not low < last < high or (ask > limit if self.long else bid < limit):
             return self.finish({"status": "entry_unfilled"}, "失败", "当前币安盘口无法按计划限价入场。")
         self.save(entry_sent=self.market.now(), margin_budget=f"{margin_budget:f}")
         try:
-            order = await self.sdk.call("enter", self.symbol, self.long, limit, quantity, self.entry_id, remaining)
+            order = await self.sdk.call("enter", self.symbol, self.long, limit, quantity, self.entry_id, recv_window)
         except BinanceError as exc:
             if exc.unknown:
                 raise
@@ -318,20 +343,12 @@ class BinanceTrade:
         min_step = max(self.rules.tick, atr * Decimal("0.15"))
         if sign * (desired - cur_stop) < min_step or sign * (mark - desired) <= min_step:
             return
+        quote = await self.market.quote(self.signal["instrument"])
+        if sign * (d(quote["last"]) - desired) <= min_step:
+            return
         old_id = self.protection_ids()["stop"]
-        await self.sdk.call("cancel", old_id)
         rev = self.state.get("stop_rev", 0) + 1
-        new_id = f"{self.prefix}-stop-r{rev}"
-        brackets = self.state.get("brackets", {}) | {"stop": now_ms()}
-        self.save(stop_rev=rev, active_stop=float(desired), brackets=brackets)
-        try:
-            await self.sdk.call("protect", self.symbol, self.long, desired, "stop", new_id)
-        except BinanceError as exc:
-            if exc.unknown:
-                raise
-            return await self.close_position(quantity, f"移动止损挂单被拒绝（{exc}）")
-        verb = "上移" if self.long else "下移"
-        self.notice(f"trail_{rev}", "成功", f"止损已{verb}至 {desired:f} USDT 锁定保护（当前标记价 {mark:f}）。")
+        self.save(pending_stop={"old_id": old_id, "rev": rev, "price": float(desired), "mark": float(mark)})
 
     async def close_position(self, quantity, reason):
         await self.stop_advice()
@@ -395,8 +412,9 @@ class BinanceTrade:
             fees[asset] = fees.get(asset, Decimal(0)) + d(fill["commission"])
         pnl -= fees.pop("USDT", Decimal(0))
         if self.signal["verified_quote"]["funding_at"] <= ended:
-            income = await self.sdk.call("funding", self.symbol, start, ended)
-            pnl += sum(d(item["income"]) for item in income if item["asset"] == "USDT")
+            income = await self.sdk.call("funding", self.symbol, opened_at, ended + 5000)
+            pnl += sum(d(item["income"]) for item in income
+                       if item["asset"] == "USDT" and opened_at <= item["time"] <= ended + 5000)
         extra = "，另收 " + "、".join(f"{value:f} {asset}" for asset, value in fees.items()) if fees else ""
         last = max(closes, key=lambda fill: fill["time"])
         leg = triggered.get(last["orderId"])

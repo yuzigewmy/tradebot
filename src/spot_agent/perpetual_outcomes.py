@@ -42,9 +42,10 @@ class SignalOutcomes:
     async def run(self, *, skip_assigned=False):
         while True:
             end = (now_ms() - 2 * SECOND) // MINUTE * MINUTE
-            for record in tuple(self.journal.records):
-                if not skip_assigned or "trade_agent_id" not in record:
-                    await self.update(record, end)
+            for bucket in tuple(self.journal.by_instrument.values()):
+                for record in tuple(bucket):
+                    if not skip_assigned or "trade_agent_id" not in record:
+                        await self.update(record, end)
             await asyncio.sleep(10)
 
     async def update(self, record, end):

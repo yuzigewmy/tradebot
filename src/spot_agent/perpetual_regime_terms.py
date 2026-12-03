@@ -74,6 +74,8 @@ def fixed_signal_candidate(policy, setup, market_quote, rules, now, *, binance=F
     target_fill = adverse_tick(target, -sign, rules.tick, SLIPPAGE)
     risk = sign * (entry - stop_fill) + (entry + stop_fill) * FEE_RATE
     reward = sign * (target_fill - entry) - (entry + target_fill) * FEE_RATE
+    if stop <= 0 or target <= 0 or risk <= 0 or reward <= 0:
+        return None, "止盈或止损价位超出有效价格范围"
     candidate = {
         "side": side, "strategy": policy.strategy, "closed_at": closed_at,
         "entry_at": entry_at, "expires_at": expires_at, "exit_at": exit_at,

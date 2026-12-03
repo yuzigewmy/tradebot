@@ -157,20 +157,26 @@ def dedicated_setup(windows, strategy):
         side_dir = don["d_dir"] if use_don else (sq_dir if sq_valid else don["d_dir"] or sq_dir)
         side = "long" if side_dir == 1 else "short" if side_dir == -1 else "mixed"
         brackets = M5_BRACKETS if use_don else SQ4H_BRACKETS
+        cur_close = don["c_cur"] if use_don else h4_close
+        raw_anchor = (don["hi_cur"] if side_dir == 1 else don["lo_cur"]) if use_don else float(h4["ema"][-1])
+        stop_anchor = float(raw_anchor) if np.isfinite(raw_anchor) else cur_close
         return {
             "strategy": strategy if chosen else None, "engine": chosen, "side": side,
             "timeframe": "1d" if use_don else "4h",
             "closed_at": don["d1_closed"] if use_don else h4_closed,
-            "close": don["c_cur"] if use_don else h4_close,
+            "close": cur_close,
             "atr": don["d1_atr"] if use_don else h4_atr,
+            "stop_anchor": stop_anchor,
             "breakeven_r": M5_BREAKEVEN_R if use_don else SQ4H_BREAKEVEN_R,
             "trailing_atr": brackets.trailing_atr, "target_r": brackets.target_r,
             "stop_atr": brackets.stop_atr, "hold_minutes": brackets.hold,
             "cooldown_minutes": M5_COOLDOWN_MINUTES if use_don else SQ4H_COOLDOWN_MINUTES,
             "engines": [
-                {"engine": "m7_4h_squeeze", "label": "4H TTM压缩突破", "timeframe": "4h", "side": side,
+                {"engine": "m7_4h_squeeze", "label": "4H TTM压缩突破", "timeframe": "4h",
+                 "side": "long" if sq_dir == 1 else "short" if sq_dir == -1 else "mixed",
                  "closed_at": h4_closed, "squeeze_now": bool(sq[-1]), "squeeze_released": sq_released, "active": bool(sq_valid)},
-                {"engine": "m5_1d_donchian", "label": "1D 唐奇安14 CTA", "timeframe": "1d", "side": side,
+                {"engine": "m5_1d_donchian", "label": "1D 唐奇安14 CTA", "timeframe": "1d",
+                 "side": "long" if don["d_dir"] == 1 else "short" if don["d_dir"] == -1 else "mixed",
                  "closed_at": don["d1_closed"], "trend_pass": bool(don["d_valid"] and don["d_dir"] != 0),
                  "breakout_pass": bool(don["cross"]),
                  "don_low": round(don["lo_cur"], 4) if np.isfinite(don["lo_cur"]) else None,
@@ -183,9 +189,12 @@ def dedicated_setup(windows, strategy):
         don = _eval_daily_donchian(d1, 20, h4_closed)
         side = "long" if don["d_dir"] == 1 else "short" if don["d_dir"] == -1 else "mixed"
         chosen = "m2_1d_donchian20" if don["valid"] else None
+        raw_anchor = don["hi_cur"] if don["d_dir"] == 1 else don["lo_cur"]
+        stop_anchor = float(raw_anchor) if np.isfinite(raw_anchor) else don["c_cur"]
         return {
             "strategy": strategy if chosen else None, "engine": chosen, "side": side,
             "timeframe": "1d", "closed_at": don["d1_closed"], "close": don["c_cur"], "atr": don["d1_atr"],
+            "stop_anchor": stop_anchor,
             "breakeven_r": DON20_BREAKEVEN_R, "trailing_atr": DON20_BRACKETS.trailing_atr,
             "target_r": DON20_BRACKETS.target_r, "stop_atr": DON20_BRACKETS.stop_atr,
             "hold_minutes": DON20_BRACKETS.hold, "cooldown_minutes": DON20_COOLDOWN_MINUTES,
@@ -210,12 +219,16 @@ def dedicated_setup(windows, strategy):
         use_don = chosen == "m5_1d_donchian"
         side = "long" if d_dir == 1 else "short" if d_dir == -1 else "mixed"
         brackets = M5_BRACKETS if use_don else ST14_BRACKETS
+        cur_close = don["c_cur"] if use_don else h4_close
+        raw_anchor = (don["hi_cur"] if d_dir == 1 else don["lo_cur"]) if use_don else float(h4["ema"][-1])
+        stop_anchor = float(raw_anchor) if np.isfinite(raw_anchor) else cur_close
         return {
             "strategy": strategy if chosen else None, "engine": chosen, "side": side,
             "timeframe": "1d" if use_don else "4h",
             "closed_at": don["d1_closed"] if use_don else h4_closed,
-            "close": don["c_cur"] if use_don else h4_close,
+            "close": cur_close,
             "atr": don["d1_atr"] if use_don else h4_atr,
+            "stop_anchor": stop_anchor,
             "breakeven_r": M5_BREAKEVEN_R if use_don else ST14_BREAKEVEN_R,
             "trailing_atr": brackets.trailing_atr, "target_r": brackets.target_r,
             "stop_atr": brackets.stop_atr, "hold_minutes": brackets.hold,
@@ -244,9 +257,13 @@ def dedicated_setup(windows, strategy):
         valid = on_daily_close and flip and atr_ok
         side = "long" if st_cur == 1 else "short" if st_cur == -1 else "mixed"
         chosen = "m4_1d_st30" if valid else None
+        d1_close = float(d1["close"][-1])
+        raw_anchor = float(d1["ema"][-1])
+        stop_anchor = raw_anchor if np.isfinite(raw_anchor) else d1_close
         return {
             "strategy": strategy if chosen else None, "engine": chosen, "side": side,
-            "timeframe": "1d", "closed_at": d1_closed, "close": float(d1["close"][-1]), "atr": d1_atr,
+            "timeframe": "1d", "closed_at": d1_closed, "close": d1_close, "atr": d1_atr,
+            "stop_anchor": stop_anchor,
             "breakeven_r": ST1D30_BREAKEVEN_R, "trailing_atr": ST1D30_BRACKETS.trailing_atr,
             "target_r": ST1D30_BRACKETS.target_r, "stop_atr": ST1D30_BRACKETS.stop_atr,
             "hold_minutes": ST1D30_BRACKETS.hold, "cooldown_minutes": ST1D30_COOLDOWN_MINUTES,
@@ -276,11 +293,16 @@ def dedicated_signal_candidate(instrument, strategy, setup, market_quote, rules,
 
     stop_dist = min(profile.max_stop_pct * float(entry), max(profile.min_stop_pct * float(entry), setup["stop_atr"] * setup["atr"]))
     stop = adverse_tick(entry - sign * d(stop_dist), -sign, rules.tick, 0)
-    target = adverse_tick(entry + sign * d(stop_dist) * d(setup["target_r"]), sign, rules.tick, 0)
+    target_dist = d(stop_dist) * d(setup["target_r"])
+    if sign == -1:
+        target_dist = min(target_dist, entry * Decimal("0.70"))
+    target = adverse_tick(entry + sign * target_dist, sign, rules.tick, 0)
     stop_fill = adverse_tick(stop, -sign, rules.tick, SLIPPAGE)
     target_fill = adverse_tick(target, -sign, rules.tick, SLIPPAGE)
     risk = sign * (entry - stop_fill) + (entry + stop_fill) * FEE_RATE
     reward = sign * (target_fill - entry) - (entry + target_fill) * FEE_RATE
+    if stop <= 0 or target <= 0 or risk <= 0 or reward <= 0:
+        return None, "止盈或止损价位超出有效价格范围"
     exit_at = entry_at + setup["hold_minutes"] * MINUTE
 
     candidate = {
@@ -302,7 +324,8 @@ def dedicated_signal_candidate(instrument, strategy, setup, market_quote, rules,
         return candidate, None
 
     account = PaperAccount({instrument: rules}, cash=CAPITAL, leverage=profile.leverage,
-                           risk=profile.risk_percent / Decimal("100"))
+                           risk=profile.risk_percent / Decimal("100"),
+                           max_notional_multiple=profile.max_notional_multiple)
     state = account.enter(instrument, candidate, market_quote | {entry_side: entry}, now)
     if state != "entered":
         return None, ENTRY_ISSUES[state]

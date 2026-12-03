@@ -216,3 +216,37 @@ def test_chat_does_not_publish_or_remember_partial_reply(monkeypatch):
             assert not conversation
 
     asyncio.run(scenario())
+
+
+def test_publish_notice_delivers_and_records_system_title_in_conversation(tmp_path):
+    from spot_agent.wechat_bridge import Binding
+
+    sent = []
+
+    async def scenario():
+        store = BindingStore(tmp_path / "wechat" / "binding.json")
+        store.save(Binding(base=BASE_URL, owner="owner", token="mock-key", context="owner-context"))
+        done = asyncio.Event()
+
+        async def wire(request):
+            if request.url.path.endswith("/getupdates"):
+                await asyncio.Future()
+            sent.append(json.loads(request.content)["msg"]["item_list"][0]["text_item"]["text"])
+            done.set()
+            return httpx.Response(200, json={"ret": 0})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(wire)) as session:
+            bridge = WechatBridge(ILink(session), store, None, signal_message, lambda _: False)
+            bridge.start()
+            try:
+                bridge.publish_notice("reg:bob:1", "注册审核申请", "新用户 bob 申请注册")
+                await asyncio.wait_for(done.wait(), 2)
+                await asyncio.sleep(0.05)
+                assert not bridge.trade_task.done()
+                assert len(bridge.conversation) == 1
+                assert bridge.conversation[0][0] == "[系统通知：注册审核申请]"
+                assert "新用户 bob 申请注册" in bridge.conversation[0][1]
+            finally:
+                await bridge.close()
+
+    asyncio.run(scenario())

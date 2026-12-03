@@ -19,7 +19,14 @@ def test_auth_disabled_by_default(monkeypatch):
         assert body["authenticated"] is True
         assert body["can_view_account"] is True
         assert client.get("/api/health").status_code == 200
-        assert client.get("/login", follow_redirects=False).status_code == 302
+        login_off = client.get("/login", follow_redirects=False)
+        assert login_off.status_code == 302
+        assert login_off.headers["location"] == "/"
+        assert client.get("/login?next=/perpetual", follow_redirects=False).headers["location"] == "/perpetual"
+        assert client.post("/api/auth/login", json={"username": "u", "password": "p"}).json()["redirect"] == "/"
+        monkeypatch.setattr(app.state, "binance_mode", "live")
+        assert client.get("/login", follow_redirects=False).headers["location"] == "/account"
+        assert client.post("/api/auth/login", json={"username": "u", "password": "p"}).json()["redirect"] == "/account"
 
 
 def test_auth_login_session_and_logout(monkeypatch, tmp_path):
@@ -162,6 +169,21 @@ def test_registration_wechat_approval_and_account_rbac(monkeypatch, tmp_path):
         assert acct_api.status_code == 403
         assert acct_api.json()["error"]["code"] == "FORBIDDEN"
 
+        # Member is also blocked from WeChat management, static admin shells (including case/path variants), and perpetual start/stop
+        assert client.get("/wechat", follow_redirects=False).status_code == 302
+        assert client.get("/static/account.html", follow_redirects=False).status_code == 302
+        assert client.get("/static/wechat.html", follow_redirects=False).status_code == 302
+        assert client.get("/static/Account.html", follow_redirects=False).status_code == 302
+        assert client.get("/static/WECHAT.html", follow_redirects=False).status_code == 302
+        assert client.get("/static//account.html", follow_redirects=False).status_code == 302
+        assert web_auth.is_admin_only_path("/static/./account.html") is True
+        assert web_auth.is_admin_only_path("/static/a/../wechat.html") is True
+        assert client.get("/api/wechat").status_code == 403
+        assert client.post("/api/wechat/binding").status_code == 403
+        assert client.delete("/api/wechat/binding").status_code == 403
+        assert client.post("/api/perpetual/BTC-USDT-SWAP/start", json={"mode": "observe"}).status_code == 403
+        assert client.post("/api/perpetual/BTC-USDT-SWAP/stop").status_code == 403
+
         # BOSS revokes member via WeChat -> existing member session is immediately invalidated
         revoked = asyncio.run(
             app.state.wechat_research.execute(
@@ -202,3 +224,36 @@ def test_auth_rate_limit(monkeypatch, tmp_path):
         assert blocked.status_code == 429
         assert blocked.json()["error"]["code"] == "RATE_LIMITED"
     web_auth._rate_limiter.failures.clear()
+
+
+def test_auth_redirect_escaping_concurrent_store_and_disabled_register(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    # Multi-param next URL is properly percent-encoded
+    monkeypatch.setenv("WEB_AUTH_USER", "admin-test")
+    monkeypatch.setenv("WEB_AUTH_PASSWORD", "SecretPass!99")
+    monkeypatch.setenv("WEB_AUTH_SECRET", "unit-test-secret-key")
+    monkeypatch.setenv("WEB_USERS_PATH", str(tmp_path / "web_users.json"))
+    web_auth._register_limiter.failures.clear()
+    with TestClient(app) as client:
+        r = client.get("/perpetual?a=1&b=2", follow_redirects=False)
+        assert r.status_code == 302
+        assert r.headers["location"] == "/login?next=/perpetual%3Fa%3D1%26b%3D2"
+        # Blank display_name rejected
+        blank = client.post("/api/auth/register", json={"username": "user_blank", "password": "UserPass123", "display_name": "   "})
+        assert blank.status_code == 422
+
+    # Concurrent registrations do not overwrite each other
+    store = web_auth.UserStore(tmp_path / "concurrent.json")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(store.register, f"user_{i:02d}", "UserPass123", f"U{i}", "", "admin-test") for i in range(6)]
+        for f in futs:
+            f.result()
+    assert len(store.list_users()) == 6
+
+    # Disabled auth rejects /api/auth/register with 409
+    monkeypatch.delenv("WEB_AUTH_USER", raising=False)
+    monkeypatch.delenv("WEB_AUTH_PASSWORD", raising=False)
+    with TestClient(app) as client:
+        disabled = client.post("/api/auth/register", json={"username": "user_off", "password": "UserPass123", "display_name": "Off"})
+        assert disabled.status_code == 409

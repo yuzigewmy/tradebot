@@ -60,7 +60,11 @@ function metric(label, value) {
 
 async function request(path = "", body) {
   const response = await fetch(`/api/perpetual/${$("#instrument").value}${path}`, body === undefined ? {cache: "no-store"} : {method: "POST", cache: "no-store", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-  const data = await response.json();
+  if (response.status === 401) {
+    window.location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search));
+    return new Promise(() => {});
+  }
+  const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error?.message ?? `本地监控接口返回 HTTP ${response.status}`);
   return data;
 }
@@ -92,12 +96,14 @@ function render() {
   $("#signal-result-label").textContent = canTrade ? "下单结果" : binance ? "信号结果" : "模拟结果";
   $('#review-mode [value="signals"]').textContent = canTrade ? "自动下单并推送" : "生成并推送信号";
   $("#stop-monitor").textContent = canTrade ? "停止开新仓" : "停止监控";
-  $("#strategy-select").disabled = command;
+  const readOnly = document.documentElement.classList.contains("role-member");
+  $("#review-mode").disabled = command || readOnly;
+  $("#strategy-select").disabled = command || readOnly;
   syncInstrumentControls();
   $("#model-config").textContent = snapshot.mode === "observe" ? "观察模式 · 收盘评估" : signalMode;
   $("#start-monitor").textContent = snapshot.running ? "应用方式" : "启动监控";
-  $("#start-monitor").disabled = command;
-  $("#stop-monitor").disabled = command || !snapshot.running;
+  $("#start-monitor").disabled = command || readOnly;
+  $("#stop-monitor").disabled = command || readOnly || !snapshot.running;
   $("#market-note").textContent = snapshot.market_note;
   $("#policy-label").textContent = `${snapshot.policy_version} · ${snapshot.policy_id}`;
   renderChart();
@@ -107,9 +113,10 @@ function render() {
 
 function renderChart() {
   const series = snapshot.charts[period];
-  $("#swap-chart").hidden = !series;
-  $("#chart-empty").hidden = Boolean(series);
-  if (!series) {
+  const ready = Boolean(series && series.closed && series.closed.length);
+  $("#swap-chart").hidden = !ready;
+  $("#chart-empty").hidden = ready;
+  if (!ready) {
     chartKey = "";
     $("#chart-time").textContent = "";
     $("#chart-empty span").textContent = snapshot.market_note;
@@ -310,7 +317,7 @@ async function changeMonitor(action, body) {
     if (action === "/start" && snapshot.selected_strategy in strategyPeriods) selectPeriod(strategyPeriods[snapshot.selected_strategy]);
   }
   catch (error) { showError(error); }
-  finally { command = false; $("#instrument").disabled = false; render(); }
+  finally { command = false; $("#instrument").disabled = false; if (snapshot) render(); }
 }
 
 function selectPeriod(value) {

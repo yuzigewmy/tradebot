@@ -26,3 +26,31 @@ def test_demo_uses_same_underlying_hourly_market():
     assert four[4] == members[-1][4]
     assert four[2] == max(r[2] for r in members)
     assert four[5] == pytest.approx(sum(r[5] for r in members))
+
+
+def test_demo_sol_differs_from_eth_and_history_includes_sol_with_safe_dump(tmp_path):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from spot_agent.perpetual_history import OkxHistory, dump, load
+
+    eth = demo_market("ETH/USDT", 1794960000000)["1h"].rows[-1][4]
+    sol = demo_market("SOL/USDT", 1794960000000)["1h"].rows[-1][4]
+    assert sol != eth and 20 < sol < 800
+
+    seen = {}
+
+    async def fake_get(endpoint, **params):
+        seen.update(params)
+        return []
+
+    hist = OkxHistory(None, tmp_path)
+    hist.get = fake_get
+    assert asyncio.run(hist.archives("1", 0, 1000, "monthly")) == []
+    assert "SOL-USDT" in seen["instFamilyList"]
+
+    target = tmp_path / "shared.json"
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(dump, target, {"v": i}) for i in range(12)]
+        for f in futs:
+            f.result()
+    assert load(target)["v"] in range(12)
