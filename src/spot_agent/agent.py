@@ -68,6 +68,10 @@ def stream_response(client, url, headers, payload, timeout):
                     break
                 if result is not False:
                     return result
+        if data:
+            result = _sse_completed("\n".join(data))
+            if result not in (None, False):
+                return result
     raise AgentError("模型响应在完成前中断")
 
 
@@ -85,6 +89,10 @@ async def astream_response(client, url, headers, payload, timeout):
                     break
                 if result is not False:
                     return result
+        if data:
+            result = _sse_completed("\n".join(data))
+            if result not in (None, False):
+                return result
     raise AgentError("模型响应在完成前中断")
 
 

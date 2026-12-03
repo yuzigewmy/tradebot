@@ -47,9 +47,9 @@ class Position:
 
 
 class PaperAccount:
-    def __init__(self, rules, cash=INITIAL_CASH, leverage=LEVERAGE, risk=RISK_FRACTION, *, fixed_margin=None, funding_charge=None):
+    def __init__(self, rules, cash=INITIAL_CASH, leverage=LEVERAGE, risk=RISK_FRACTION, *, fixed_margin=None, funding_charge=None, max_notional_multiple=None):
         self.rules, self.cash, self.leverage, self.risk = rules, cash, leverage, risk
-        self.fixed_margin, self.funding_charge = fixed_margin, funding_charge
+        self.fixed_margin, self.funding_charge, self.max_notional_multiple = fixed_margin, funding_charge, max_notional_multiple
         self.positions, self.marks = {}, {}
         self.trades, self.events = [], []
 
@@ -68,6 +68,8 @@ class PaperAccount:
         if self.fixed_margin is None:
             cap = min(self.equity() * self.risk / (d(candidate["risk_per_unit"]) * rules.contract_value),
                       self.cash / (margin_per_contract + fee_per_contract), d(quote[size_key]), rules.max_tier_size)
+            if self.max_notional_multiple is not None:
+                cap = min(cap, self.equity() * d(self.max_notional_multiple) / notional_per_contract)
         else:
             cap = self.fixed_margin / margin_per_contract
         contracts = (cap / rules.lot).to_integral_value(rounding=ROUND_FLOOR) * rules.lot

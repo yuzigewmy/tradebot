@@ -1,7 +1,7 @@
 """Live OKX subscription and one independent review worker per instrument."""
 
 import asyncio
-from collections import deque
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 import hashlib
 import json
@@ -41,11 +41,14 @@ class SignalJournal:
         self.on_signal = on_signal
         self.follow_trades = follow_trades
         self.records = deque(maxlen=120)
+        self.by_instrument = defaultdict(lambda: deque(maxlen=120))
         self.outcome_path = path.with_name(f"{path.stem}-outcomes.jsonl")
         self.outcomes = {}
         if path.exists():
             with path.open(encoding="utf-8") as entries:
-                self.records.extend(map(json.loads, entries))
+                for record in map(json.loads, entries):
+                    self.records.append(record)
+                    self.by_instrument[record["instrument"]].append(record)
 
         if self.outcome_path.exists():
             with self.outcome_path.open(encoding="utf-8") as entries:
@@ -64,11 +67,12 @@ class SignalJournal:
         with self.path.open("a", encoding="utf-8") as target:
             target.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
         self.records.append(record)
+        self.by_instrument[record["instrument"]].append(record)
         if self.on_signal is not None:
             self.on_signal(record)
 
     def for_instrument(self, instrument):
-        return [record for record in reversed(self.records) if record["instrument"] == instrument]
+        return list(reversed(self.by_instrument[instrument]))
 
 
 class PerpetualMonitor:
@@ -155,7 +159,7 @@ class PerpetualMonitor:
         while True:
             try:
                 await self.stream()
-            except (aiohttp.ClientError, MarketError, TimeoutError) as error:
+            except (aiohttp.ClientError, MarketError, TimeoutError, json.JSONDecodeError) as error:
                 self.status = "reconnecting"
                 self.market_note = f"行情中断，正在重连（{type(error).__name__}）"
                 self.invalidate_review("行情已断开，候选作废")
@@ -277,9 +281,11 @@ class PerpetualMonitor:
             await self.review_requested.wait()
             self.review_requested.clear()
             job = self.latest_job
+            if job is None:
+                continue
             try:
                 await self.review(job)
-            except (aiohttp.ClientError, httpx.HTTPError, AgentError, MarketError, TimeoutError, ValidationError) as error:
+            except (aiohttp.ClientError, httpx.HTTPError, AgentError, MarketError, TimeoutError, ValidationError, json.JSONDecodeError) as error:
                 if self.latest_job is job:
                     reason = str(error) if isinstance(error, (AgentError, MarketError)) else type(error).__name__
                     self.review_state.update(status="error", note=f"本次研判未完成（{reason}）")
@@ -367,8 +373,9 @@ class PerpetualMonitor:
             if outcome is None or outcome["status"] == "unverified":
                 self.review_state.update(status="wait", note="这套策略有一笔信号仍在追踪")
                 return
-            cooldown = (setup["cooldown_minutes"] if policy.strategy in (AUTO_REGIME_STRATEGY, *MACRO_STRATEGIES, *DEDICATED_STRATEGIES)
-                        else DUAL_COOLDOWN_MINUTES if policy.strategy == DUAL_STRATEGY else FIXED_COOLDOWN_MINUTES)
+            default_cooldown = (setup["cooldown_minutes"] if policy.strategy in (AUTO_REGIME_STRATEGY, *MACRO_STRATEGIES, *DEDICATED_STRATEGIES)
+                                else DUAL_COOLDOWN_MINUTES if policy.strategy == DUAL_STRATEGY else FIXED_COOLDOWN_MINUTES)
+            cooldown = previous.get("cooldown_minutes", default_cooldown)
             if end - previous["closed_at"] < cooldown * MINUTE:
                 self.review_state.update(status="wait", note="上一条信号仍在冷却期")
                 return
@@ -456,8 +463,9 @@ async def live_monitors(journal_path, instruments, on_signal=None, *, on_trade=N
         outcomes = SignalOutcomes(OkxHistory(market_client, journal_path.parent / "perpetual-outcome-market"), journal)
         async with asyncio.TaskGroup() as tasks:
             tracking = tasks.create_task(outcomes.run(skip_assigned=on_trade is not None))
-            for record in journal.records:
-                assign(record)
+            for bucket in journal.by_instrument.values():
+                for record in bucket:
+                    assign(record)
             try:
                 yield monitors
             finally:

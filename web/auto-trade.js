@@ -93,12 +93,17 @@ function renderSummary() {
     : "开仓前按当时余额计算";
   byId("margin-budget").nextElementSibling.hidden = !enabled;
   byId("trade-leverage").nextElementSibling.hidden = !enabled;
-  const waitingForChat = wechat.connection === "online" && !wechat.has_context;
-  label("wechat-state", waitingForChat ? ["等待首次私聊", "waiting"] : wechatLabels[wechat.connection]);
-  const delivery = wechat.last_delivery;
-  byId("wechat-delivery").textContent = delivery
-    ? `${clock.format(delivery.at)} · ${delivery.status === "sent" ? "接口已接收" : "投递失败"}`
-    : "暂无信号投递记录";
+  if (!wechat) {
+    label("wechat-state", ["仅管理员可见"]);
+    byId("wechat-delivery").textContent = "微信推送状态仅管理员可见";
+  } else {
+    const waitingForChat = wechat.connection === "online" && !wechat.has_context;
+    label("wechat-state", waitingForChat ? ["等待首次私聊", "waiting"] : wechatLabels[wechat.connection]);
+    const delivery = wechat.last_delivery;
+    byId("wechat-delivery").textContent = delivery
+      ? `${clock.format(delivery.at)} · ${delivery.status === "sent" ? "接口已接收" : "投递失败"}`
+      : "暂无信号投递记录";
+  }
   time("snapshot-time", Math.max(...markets.map((market) => market.server_time)), "更新于 ");
 }
 
@@ -167,7 +172,15 @@ function renderActivity() {
 
 async function get(path, signal) {
   const response = await fetch(path, {cache: "no-store", signal});
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (response.status === 401) {
+    window.location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search));
+    return new Promise(() => {});
+  }
+  if (!response.ok) {
+    const error = new Error(`HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
 }
 
@@ -176,7 +189,8 @@ async function refresh() {
   try {
     const signal = AbortSignal.timeout(5000);
     readings = await Promise.all([
-      get("/api/health", signal), get("/api/wechat", signal),
+      get("/api/health", signal),
+      get("/api/wechat", signal).catch((error) => error.status === 403 ? null : Promise.reject(error)),
       get("/api/perpetual/BTC-USDT-SWAP", signal), get("/api/perpetual/ETH-USDT-SWAP", signal), get("/api/perpetual/SOL-USDT-SWAP", signal),
     ]);
   } catch {

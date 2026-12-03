@@ -72,3 +72,43 @@ def test_agent_reads_evidence_tools_before_returning_answer(monkeypatch):
     assert result["tool_calls"] == 1
     assert result["evidence_ids"] == ["1h:trend"]
     assert result["service_tier"] == "ultrafast"
+
+
+def test_sse_stream_handles_completed_event_without_trailing_blank_line():
+    import asyncio
+    from spot_agent.agent import astream_response, stream_response
+
+    event = {"type": "response.completed", "response": {"status": "completed", "output": []}}
+    body = f"event: response.completed\ndata: {json.dumps(event)}"
+
+    def wire(request):
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=body)
+
+    with httpx.Client(transport=httpx.MockTransport(wire)) as client:
+        assert stream_response(client, "https://model.example/v1/responses", {}, {}, 5)["status"] == "completed"
+
+    async def check_async():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(wire)) as client:
+            return await astream_response(client, "https://model.example/v1/responses", {}, {}, 5)
+
+    assert asyncio.run(check_async())["status"] == "completed"
+
+
+def test_lifespan_buffers_early_trade_notices_until_bridge_exists(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from spot_agent import api as api_module
+    from spot_agent.perpetual_trade import TradeNotice
+
+    notice = TradeNotice("trade-early", "closed", "BTC-USDT-SWAP", "成功", "早期结案")
+    published = []
+
+    @asynccontextmanager
+    async def fake_live(path, instruments, on_signal, *, on_trade):
+        on_trade(notice)
+        yield {inst: SimpleNamespace(model_client=None) for inst in instruments}
+
+    monkeypatch.setattr(api_module, "live_monitors", fake_live)
+    monkeypatch.setattr(api_module.WechatBridge, "publish_trade", lambda self, item: published.append(item))
+    with TestClient(app):
+        assert published == [notice]

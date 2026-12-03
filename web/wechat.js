@@ -5,11 +5,16 @@ const connectionNames = {
 };
 const clock = new Intl.DateTimeFormat("zh-CN", {timeStyle: "medium", timeZone: "Asia/Shanghai"});
 let busy = false;
+let polling = false;
 
 async function request(path, options) {
   const response = await fetch(`/api/wechat${path}`, {cache: "no-store", ...options});
+  if (response.status === 401) {
+    window.location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search));
+    return new Promise(() => {});
+  }
   if (response.status === 204) return;
-  const value = await response.json();
+  const value = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(value.error?.message ?? "微信连接操作失败");
   return value;
 }
@@ -39,17 +44,25 @@ function render(state) {
 }
 
 async function update(action) {
-  if (busy) return;
-  busy = true;
+  if (action) {
+    if (busy) return;
+    busy = true;
+  } else {
+    if (busy || polling) return;
+    polling = true;
+  }
   try {
     if (action) await action();
-    render(await request(""));
-    if (action) byId("wechat-error").hidden = true;
+    const state = await request("");
+    if (!action && busy) return;
+    render(state);
+    byId("wechat-error").hidden = true;
   } catch (error) {
     byId("wechat-error").textContent = error.message;
     byId("wechat-error").hidden = false;
   } finally {
-    busy = false;
+    if (action) busy = false;
+    else polling = false;
   }
 }
 

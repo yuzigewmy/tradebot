@@ -291,3 +291,162 @@ def test_trade_uses_exchange_clock_for_entry_window_and_ignores_prior_fills_on_s
             assert outcome["status"] == "binance_closed" and outcome["pnl_usdt"] == 29.9
 
     asyncio.run(scenario())
+
+
+def test_sdk_fills_chunks_long_holds_and_funding_paginates(monkeypatch):
+    sdk = BinanceFutures(BinanceSettings("demo", "test-key", "test-secret"))
+    day = 86_400_000
+    start, end = 1_700_000_000_000, 1_700_000_000_000 + 15 * day
+    fill_windows = []
+
+    def fake_request(method, **kw):
+        if method == "account_trade_list":
+            assert kw["end_time"] - kw["start_time"] <= 6 * day
+            fill_windows.append((kw["start_time"], kw["end_time"]))
+            if len(fill_windows) == 1:
+                return [{"id": 1, "time": start + 10, "qty": "1"}]
+            if len(fill_windows) == 3:
+                return [{"id": 1, "time": start + 10, "qty": "1"}, {"id": 2, "time": end - 10, "qty": "1"}]
+            return []
+        if method == "get_income_history":
+            assert kw["limit"] == 1000
+            if kw["start_time"] == start:
+                return [{"tranId": i, "time": start + i, "asset": "USDT", "income": "-0.01"} for i in range(1000)]
+            return [{"tranId": 999, "time": start + 999, "asset": "USDT", "income": "-0.01"},
+                    {"tranId": 1000, "time": start + 1500, "asset": "USDT", "income": "-0.02"}]
+        raise AssertionError(method)
+
+    monkeypatch.setattr(sdk, "request", fake_request)
+    rows = sdk.fills("BTCUSDT", start, end)
+    assert len(fill_windows) == 3
+    assert [r["id"] for r in rows] == [1, 2]
+    fund = sdk.funding("BTCUSDT", start, end)
+    assert len(fund) == 1001 and fund[-1]["tranId"] == 1000
+
+
+def test_trade_protects_legacy_review_basis_trail_restart_and_stale_quote_retry(tmp_path, monkeypatch):
+    import sqlite3
+    from spot_agent.binance_execution import BinancePositionReview, BinanceTrade, TradeLedger
+
+    now = 1795419280000
+    monkeypatch.setattr("spot_agent.binance_execution.now_ms", lambda: now)
+    monkeypatch.setenv("SPOT_LLM_BASE_URL", "https://model.example/v1")
+    monkeypatch.setenv("SPOT_LLM_API_KEY", "test-only")
+    monkeypatch.setenv("SPOT_LLM_MODEL", "test-model")
+    rules = BinanceRules(D(".1"), D(".001"), D(".001"), D("10"), D("100"))
+
+    # 1) Stale quote retries within entry window & recv_window compensates market.offset
+    seen_windows = []
+    quote_calls = 0
+
+    class EntryExchange:
+        async def call(self, action, *args):
+            if action == "prepare":
+                return D("100")
+            if action == "enter":
+                seen_windows.append(args[5])
+                return {"orderId": 7, "status": "NEW", "executedQty": "0", "updateTime": now}
+            if action == "order":
+                return {"orderId": 7, "status": "NEW", "executedQty": "0", "updateTime": now}
+            raise AssertionError(action)
+
+    class OffsetMarket:
+        offset = 2200
+
+        def now(self):
+            return now
+
+        async def quote(self, inst):
+            nonlocal quote_calls
+            quote_calls += 1
+            return {"bid": 79999.9, "ask": 80000.0, "last": 80000.0, "mark": 80000.0,
+                    "ask_size": 2, "bid_size": 2, "ticker_at": now - 5000 if quote_calls == 1 else now}
+
+    async def run_all():
+        with sqlite3.connect(tmp_path / "entry.sqlite") as conn:
+            ledger = TradeLedger(conn, "acct")
+            sig = {"id": "BTC:stale-retry", "instrument": "BTC-USDT-SWAP", "trade_agent_id": "trade-r",
+                   "side": "long", "entry": 80000.1, "stop_loss": 79000.0, "take_profit": 82000.0,
+                   "expires_at": now + 3500, "exit_at": now + 60_000, "verified_quote": {"funding_at": now + 100_000}}
+            ledger.add(sig)
+            w = BinanceTrade(sig, {}, ledger, EntryExchange(), OffsetMarket(), rules, lambda _: None, "demo")
+            assert await w.step() is None  # stale quote -> retry instead of entry_unfilled
+            assert "entry_sent" not in w.state
+            await w.step()  # fresh quote -> submits with offset-safe recv_window
+            assert seen_windows == [3700]
+
+        # 2) Legacy trade without stop_anchor does not crash when model_configured() is True;
+        #    basis dislocation (last < desired) skips trail; pending_stop recovers after crash & rev>=1000 fits 36 chars
+        algos = {"tb-stop": {"algoStatus": "NEW"}, "tb-target": {"algoStatus": "NEW"}}
+        last_px = 2000.0
+
+        class TrailExchange:
+            async def call(self, action, *args):
+                if action == "position":
+                    return {"positionAmt": "0.05", "entryPrice": "2000", "markPrice": "2070", "liquidationPrice": "1800"}
+                if action == "algo":
+                    return algos.get(args[0])
+                if action == "cancel":
+                    algos[args[0]]["algoStatus"] = "CANCELED"
+                    return
+                if action == "protect":
+                    algos[args[4]] = {"algoStatus": "NEW"}
+                    return algos[args[4]]
+                raise AssertionError(action)
+
+        class TrailMarket:
+            def now(self):
+                return now
+
+            async def quote(self, inst):
+                return {"bid": last_px - 0.1, "ask": last_px, "last": last_px, "mark": 2070.0,
+                        "ask_size": 5, "bid_size": 5, "ticker_at": now}
+
+        async def noop_run(self):
+            await asyncio.Future()
+
+        monkeypatch.setattr(BinancePositionReview, "run", noop_run)
+
+        with sqlite3.connect(tmp_path / "trail.sqlite") as conn:
+            ledger = TradeLedger(conn, "acct")
+            base_sig = {"id": "ETH:trail-1", "instrument": "ETH-USDT-SWAP", "trade_agent_id": "trade-t",
+                        "side": "long", "entry": 2000.0, "stop_loss": 1960.0, "take_profit": 2200.0,
+                        "atr": 20.0, "breakeven_r": 1.5, "trailing_atr": 2.2,
+                        "expires_at": now + 10_000, "exit_at": now + 60_000,
+                        "verified_quote": {"funding_at": now + 100_000}}
+            ledger.add(base_sig)
+            order = {"orderId": 1, "status": "FILLED", "executedQty": "0.05", "updateTime": now}
+            w = BinanceTrade(base_sig, {"entry_sent": now, "entry": order, "protected": True,
+                                        "active_stop": 1960.0, "brackets": {"stop": now, "target": now}},
+                             ledger, TrailExchange(), TrailMarket(), rules, lambda _: None, "demo", model=object())
+            algos[w.protections["stop"]] = {"algoStatus": "NEW"}
+            algos[w.protections["target"]] = {"algoStatus": "NEW"}
+            await w.step()
+            # No KeyError despite missing stop_anchor & advice not spawned; basis dislocation prevented trailing
+            assert w.advice is None
+            assert w.state.get("stop_rev") is None
+
+            # Old stop already TRIGGERED while pending_stop saved -> clears pending_stop without canceling or moving stop
+            algos[w.protections["stop"]]["algoStatus"] = "TRIGGERED"
+            w.save(pending_stop={"old_id": w.protections["stop"], "rev": 1, "price": 2010.0, "mark": 2070.0})
+            await w.step()
+            assert w.state["pending_stop"] is None
+            assert w.state.get("stop_rev") is None
+
+            # Crash recovery: old stop already CANCELED on Binance while pending_stop was saved
+            algos[w.protections["stop"]]["algoStatus"] = "CANCELED"
+            w.save(pending_stop={"old_id": w.protections["stop"], "rev": 1000, "price": 2010.0, "mark": 2070.0})
+            await w.step()
+            assert w.state["pending_stop"] is None
+            assert w.state["stop_rev"] == 1000
+            new_stop_id = w.protection_ids()["stop"]
+            assert len(new_stop_id) <= 36
+            assert algos[new_stop_id]["algoStatus"] == "NEW"
+
+            # When stop_anchor IS present, BinancePositionReview starts cleanly
+            w.signal = base_sig | {"event": {"setup": {"stop_anchor": 1980.0}}}
+            await w.step()
+            assert w.advice is not None
+            await w.stop_advice()
+
+    asyncio.run(run_all())

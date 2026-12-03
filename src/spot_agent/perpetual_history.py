@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 import time
 from zipfile import ZipFile
 
@@ -28,9 +29,17 @@ def utc(ts):
 
 
 def dump(path, value):
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-    temp.replace(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(json.dumps(value, ensure_ascii=False, allow_nan=False))
+        tmp_path.replace(path)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def load(path):
@@ -66,7 +75,7 @@ class OkxHistory:
         raise MarketError(f"OKX {endpoint}: 请求次数已用尽")
 
     async def archives(self, module, start, end, aggregation):
-        result = await self.get(ARCHIVE, module=module, instType="SWAP", instFamilyList="BTC-USDT,ETH-USDT",
+        result = await self.get(ARCHIVE, module=module, instType="SWAP", instFamilyList="BTC-USDT,ETH-USDT,SOL-USDT",
                                 dateAggrType=aggregation, begin=start, end=end - 1)
         return [file for item in result for group in item["details"] for file in group["groupDetails"]]
 
@@ -76,9 +85,16 @@ class OkxHistory:
             async with self.client.get(file["url"]) as response:
                 response.raise_for_status()
                 content = await response.read()
-            temp = path.with_suffix(".part")
-            temp.write_bytes(content)
-            temp.replace(path)
+            tmp_path = None
+            try:
+                with NamedTemporaryFile("wb", dir=path.parent, delete=False) as tmp:
+                    tmp_path = Path(tmp.name)
+                    tmp.write(content)
+                tmp_path.replace(path)
+            except Exception:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
         with ZipFile(path) as archive, archive.open(archive.namelist()[0]) as member:
             return list(csv.DictReader(io.TextIOWrapper(member, encoding="utf-8-sig")))
 
@@ -180,9 +196,16 @@ class OkxHistory:
             async with self.client.get(url) as response:
                 response.raise_for_status()
                 body = await response.read()
-            temp = path.with_suffix(".part")
-            temp.write_bytes(body)
-            temp.replace(path)
+            tmp_path = None
+            try:
+                with NamedTemporaryFile("wb", dir=path.parent, delete=False) as tmp:
+                    tmp_path = Path(tmp.name)
+                    tmp.write(body)
+                tmp_path.replace(path)
+            except Exception:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
 
         def select():
             # The trade CSV is ordered by execution time and trade ID.

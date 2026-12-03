@@ -159,6 +159,8 @@ def macro_a1_setup(windows, strategy):
     closed_at = d1_closed if use_m5 else h4_closed
     atr = d1_atr if use_m5 else h4_atr
     cur_close = d_close_cur if use_m5 else float(h4["close"][-1])
+    raw_anchor = (d_hi_cur if d_dir == 1 else d_lo_cur) if use_m5 else float(h4["ema"][-1])
+    stop_anchor = float(raw_anchor) if np.isfinite(raw_anchor) else cur_close
 
     return {
         "strategy": strategy if chosen else None,
@@ -168,6 +170,7 @@ def macro_a1_setup(windows, strategy):
         "closed_at": closed_at,
         "close": cur_close,
         "atr": atr,
+        "stop_anchor": stop_anchor,
         "breakeven_r": breakeven_r,
         "trailing_atr": brackets.trailing_atr,
         "target_r": brackets.target_r,
@@ -199,6 +202,8 @@ def macro_a1_signal_candidate(instrument, strategy, setup, market_quote, rules, 
     target_fill = adverse_tick(target, -sign, rules.tick, SLIPPAGE)
     risk = sign * (entry - stop_fill) + (entry + stop_fill) * FEE_RATE
     reward = sign * (target_fill - entry) - (entry + target_fill) * FEE_RATE
+    if stop <= 0 or target <= 0 or risk <= 0 or reward <= 0:
+        return None, "止盈或止损价位超出有效价格范围"
     exit_at = entry_at + setup["hold_minutes"] * MINUTE
 
     candidate = {
@@ -220,7 +225,8 @@ def macro_a1_signal_candidate(instrument, strategy, setup, market_quote, rules, 
         return candidate, None
 
     account = PaperAccount({instrument: rules}, cash=CAPITAL, leverage=profile.leverage,
-                           risk=profile.risk_percent / Decimal("100"))
+                           risk=profile.risk_percent / Decimal("100"),
+                           max_notional_multiple=profile.max_notional_multiple)
     state = account.enter(instrument, candidate, market_quote | {entry_side: entry}, now)
     if state != "entered":
         return None, ENTRY_ISSUES[state]

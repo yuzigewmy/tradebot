@@ -22,8 +22,12 @@ function element(tag, className, text) {
 
 async function request(path, body) {
   const response = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error.message);
+  if (response.status === 401) {
+    window.location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search));
+    return new Promise(() => {});
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error?.message ?? `HTTP ${response.status}`);
   return data;
 }
 

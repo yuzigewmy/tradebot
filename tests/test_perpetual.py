@@ -183,3 +183,57 @@ def test_monitor_only_queues_the_selected_strategy(mode, strategy, queued, tmp_p
     monitor.evaluate()
     assert monitor.evaluation["setup"]["strategy"] == "channel_breakout"
     assert monitor.review_requested.is_set() == queued
+
+
+def test_signal_journal_isolates_instruments_and_review_loop_survives_cancel_and_bad_json(tmp_path):
+    from spot_agent.perpetual_dedicated import BTC_SQUEEZE_DON14, DEDICATED_POLICIES
+
+    journal = SignalJournal(tmp_path / "signals.jsonl")
+    sol_sig = {"id": "SOL:1", "instrument": "SOL-USDT-SWAP", "strategy": "sol_daily_st30", "closed_at": 1000,
+               "published_at": 1000, "expires_at": 2000, "cooldown_minutes": 1440}
+    journal.append(sol_sig)
+    for i in range(130):
+        journal.append({"id": f"BTC:{i}", "instrument": "BTC-USDT-SWAP", "strategy": BTC_SQUEEZE_DON14,
+                        "closed_at": 2000 + i, "published_at": 2000 + i, "expires_at": 3000 + i, "cooldown_minutes": 48 * 60})
+    assert journal.for_instrument("SOL-USDT-SWAP") == [sol_sig]
+
+    # Cooldown must honor previous signal's 48h cooldown even if new signal is 4h (12h cooldown)
+    async def scenario():
+        prev_closed = 1_795_500_000_000
+        prev = {"id": "BTC:prev", "instrument": "BTC-USDT-SWAP", "strategy": BTC_SQUEEZE_DON14,
+                "closed_at": prev_closed, "published_at": prev_closed + 60_000, "expires_at": prev_closed + 120_000,
+                "cooldown_minutes": 48 * 60}
+        j2 = SignalJournal(tmp_path / "cool.jsonl")
+        j2.append(prev)
+        j2.save_outcome(prev["id"], {"status": "take_profit", "at": prev_closed + 180_000, "price": 105.0})
+        mon = PerpetualMonitor("BTC-USDT-SWAP", None, None, j2)
+        mon.now = lambda: prev_closed + 24 * 60 * TIMEFRAMES["1m"] + 2 * TIMEFRAMES["1m"]
+        job = {"closed_at": prev_closed + 24 * 60 * TIMEFRAMES["1m"],
+               "setup": {"strategy": BTC_SQUEEZE_DON14, "cooldown_minutes": 12 * 60}, "trigger_candle": []}
+        mon.latest_job = job
+        mon.review_state = {"closed_at": job["closed_at"], "status": "queued", "note": "", "candidate": None, "result": None}
+        await mon.review_fixed_signal(job, DEDICATED_POLICIES[BTC_SQUEEZE_DON14])
+        assert mon.review_state["note"] == "上一条信号仍在冷却期"
+
+        # review_loop survives None job and JSONDecodeError without crashing
+        async def bad_review(j):
+            raise json.JSONDecodeError("bad", "{", 1)
+
+        mon.review = bad_review
+        task = asyncio.create_task(mon.review_loop())
+        try:
+            mon.latest_job = None
+            mon.review_requested.set()
+            await asyncio.sleep(0.02)
+            assert not task.done()
+            mon.latest_job = job
+            mon.review_requested.set()
+            await asyncio.sleep(0.02)
+            assert not task.done()
+            assert mon.review_state["status"] == "error"
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(scenario())

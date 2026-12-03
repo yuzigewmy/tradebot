@@ -190,8 +190,51 @@ class BinanceFutures:
         return self.request("cancel_algo_order", client_algo_id=client_id, missing=(-2011, -2013))
 
     def fills(self, symbol, start, end):
-        return self.request("account_trade_list", symbol=symbol, start_time=start, end_time=end, limit=1000)
+        span = 6 * 86_400_000
+        by_id = {}
+        cursor = start
+        while cursor <= end:
+            window_end = min(end, cursor + span)
+            rows = self.request("account_trade_list", symbol=symbol, start_time=cursor, end_time=window_end, limit=1000)
+            for row in rows:
+                by_id[row["id"]] = row
+            if len(rows) < 1000:
+                cursor = window_end + 1
+                continue
+            last_time = rows[-1]["time"]
+            if last_time > cursor:
+                cursor = last_time
+            else:
+                from_id = rows[-1]["id"] + 1
+                while True:
+                    more = self.request("account_trade_list", symbol=symbol, from_id=from_id, limit=1000)
+                    for row in more:
+                        if start <= row["time"] <= end:
+                            by_id[row["id"]] = row
+                    if len(more) < 1000 or more[-1]["time"] > end:
+                        return sorted(by_id.values(), key=lambda row: (row["time"], row["id"]))
+                    from_id = more[-1]["id"] + 1
+        return sorted(by_id.values(), key=lambda row: (row["time"], row["id"]))
 
     def funding(self, symbol, start, end):
-        return self.request("get_income_history", symbol=symbol, income_type=enums.GetIncomeHistoryIncomeTypeEnum.FUNDING_FEE,
-                            start_time=start, end_time=end)
+        items = []
+        seen = set()
+        cursor = start
+        while cursor <= end:
+            rows = self.request("get_income_history", symbol=symbol,
+                                income_type=enums.GetIncomeHistoryIncomeTypeEnum.FUNDING_FEE,
+                                start_time=cursor, end_time=end, limit=1000)
+            added = 0
+            for row in rows:
+                key = row.get("tranId")
+                if key is None:
+                    key = (row["time"], row["asset"], row["income"])
+                if key not in seen:
+                    seen.add(key)
+                    items.append(row)
+                    added += 1
+            if len(rows) < 1000 or not added:
+                break
+            last_time = rows[-1]["time"]
+            cursor = last_time + 1 if last_time <= cursor else last_time
+        return items

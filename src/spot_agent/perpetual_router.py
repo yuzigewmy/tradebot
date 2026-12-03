@@ -150,6 +150,8 @@ def auto_regime_signal_candidate(instrument, setup, market_quote, rules, now, *,
     target_fill = adverse_tick(target, -sign, rules.tick, SLIPPAGE)
     risk = sign * (entry - stop_fill) + (entry + stop_fill) * FEE_RATE
     reward = sign * (target_fill - entry) - (entry + target_fill) * FEE_RATE
+    if stop <= 0 or target <= 0 or risk <= 0 or reward <= 0:
+        return None, "止盈或止损价位超出有效价格范围"
     exit_at = entry_at + setup["hold_minutes"] * MINUTE
 
     candidate = {
@@ -172,7 +174,8 @@ def auto_regime_signal_candidate(instrument, setup, market_quote, rules, now, *,
         return candidate, None
 
     account = PaperAccount({instrument: rules}, cash=CAPITAL, leverage=ROUTER_S10_LEVERAGE,
-                           risk=ROUTER_S10_RISK_PERCENT / Decimal("100"))
+                           risk=ROUTER_S10_RISK_PERCENT / Decimal("100"),
+                           max_notional_multiple=ROUTER_S10_MAX_NOTIONAL)
     state = account.enter(instrument, candidate, market_quote | {entry_side: entry}, now)
     if state != "entered":
         return None, ENTRY_ISSUES[state]

@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import secrets
 from tempfile import NamedTemporaryFile
+import threading
 from time import monotonic, time, time_ns
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -112,8 +113,13 @@ class LoginRateLimiter:
         return bucket
 
     def retry_after(self, key: str) -> int:
+        if key not in self.failures:
+            return 0
         now = monotonic()
         bucket = self._prune(key, now)
+        if not bucket:
+            self.failures.pop(key, None)
+            return 0
         if len(bucket) < self.max_failures:
             return 0
         return max(1, int(self.window_seconds - (now - bucket[0])) + 1)
@@ -156,6 +162,7 @@ class UserStore:
 
     def __init__(self, path: Path):
         self.path = path
+        self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def _load(self) -> dict[str, dict]:
@@ -165,10 +172,16 @@ class UserStore:
 
     def _save(self, records: dict[str, dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent, delete=False) as tmp:
-            json.dump(records, tmp, ensure_ascii=False, indent=2)
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(self.path)
+        tmp_path = None
+        try:
+            with NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent, delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+                json.dump(records, tmp, ensure_ascii=False, indent=2)
+            tmp_path.replace(self.path)
+        except Exception:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            raise
 
     def get(self, username: str) -> dict | None:
         return self._load().get(username.strip().lower())
@@ -182,42 +195,48 @@ class UserStore:
 
     def register(self, username: str, password: str, display_name: str, note: str, admin_username: str) -> dict:
         norm = username.strip().lower()
+        clean_name = display_name.strip()
         if not USERNAME_RE.match(norm):
             raise ValueError("账号仅支持 3-32 位字母、数字、下划线、点或短横线。")
+        if not clean_name:
+            raise ValueError("请填写姓名或称呼。")
         if admin_username and norm == admin_username.strip().lower():
             raise ValueError("该账号为保留管理员账号，请更换其他账号。")
-        records = self._load()
-        existing = records.get(norm)
-        if existing and existing["status"] in ("pending", "approved"):
-            raise FileExistsError("该账号已存在或正在审核中，请更换其他账号。")
-        record = {
-            "username": norm,
-            "display_name": display_name.strip(),
-            "note": note.strip(),
-            "password_hash": hash_password(password),
-            "status": "pending",
-            "role": "member",
-            "created_at": time_ns() // 1_000_000,
-            "reviewed_at": None,
-            "review_note": "",
-        }
-        records[norm] = record
-        self._save(records)
+        password_hash = hash_password(password)
+        with self._lock:
+            records = self._load()
+            existing = records.get(norm)
+            if existing and existing["status"] in ("pending", "approved"):
+                raise FileExistsError("该账号已存在或正在审核中，请更换其他账号。")
+            record = {
+                "username": norm,
+                "display_name": clean_name,
+                "note": note.strip(),
+                "password_hash": password_hash,
+                "status": "pending",
+                "role": "member",
+                "created_at": time_ns() // 1_000_000,
+                "reviewed_at": None,
+                "review_note": "",
+            }
+            records[norm] = record
+            self._save(records)
         return self.public_view(record)
 
     def review(self, username: str, decision: str, review_note: str = "") -> dict:
         norm = username.strip().lower()
-        records = self._load()
-        record = records.get(norm)
-        if record is None:
-            raise KeyError(f"未找到用户 {norm} 的注册记录。")
         if decision not in ("approve", "reject"):
             raise ValueError("审核动作仅支持 approve 或 reject。")
-        record["status"] = "approved" if decision == "approve" else "rejected"
-        record["reviewed_at"] = time_ns() // 1_000_000
-        record["review_note"] = review_note.strip()
-        records[norm] = record
-        self._save(records)
+        with self._lock:
+            records = self._load()
+            record = records.get(norm)
+            if record is None:
+                raise KeyError(f"未找到用户 {norm} 的注册记录。")
+            record["status"] = "approved" if decision == "approve" else "rejected"
+            record["reviewed_at"] = time_ns() // 1_000_000
+            record["review_note"] = review_note.strip()
+            records[norm] = record
+            self._save(records)
         return self.public_view(record)
 
     @staticmethod
@@ -262,14 +281,23 @@ def safe_next_path(raw: str | None, default: str = "/account", allow_account: bo
         return default
     if candidate.startswith("/login") or candidate.startswith("/api/"):
         return default
-    if not allow_account and is_account_path(candidate):
+    if not allow_account and is_admin_only_path(candidate):
         return default
     return candidate
 
 
 def is_account_path(path: str) -> bool:
-    clean = path.split("?", 1)[0]
+    clean = path.split("?", 1)[0].rstrip("/") or "/"
     return clean == "/account" or clean.startswith("/account/") or clean == "/api/account" or clean.startswith("/api/account/")
+
+
+def is_admin_only_path(path: str, method: str = "GET") -> bool:
+    clean = path.split("?", 1)[0].rstrip("/") or "/"
+    if is_account_path(clean) or clean in ("/static/account.html", "/static/wechat.html"):
+        return True
+    if clean == "/wechat" or clean.startswith("/wechat/") or clean == "/api/wechat" or clean.startswith("/api/wechat/"):
+        return True
+    return method.upper() == "POST" and clean.startswith("/api/perpetual/") and clean.endswith(("/start", "/stop"))
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -343,7 +371,7 @@ def login_redirect_url(request: Request) -> str:
     safe = safe_next_path(target, default="")
     if not safe or safe == "/":
         return "/login"
-    return f"/login?next={quote(safe, safe='/?=&')}"
+    return f"/login?next={quote(safe, safe='/')}"
 
 
 async def _notify_registration(app, record: dict) -> None:
@@ -402,6 +430,12 @@ def auth_status(request: Request):
 @router.post("/api/auth/register", status_code=201)
 async def auth_register(request: Request, body: RegisterInput):
     config = WebAuthConfig.from_env()
+    if not config.enabled:
+        return JSONResponse(
+            {"error": {"code": "AUTH_DISABLED", "message": "当前环境未开启账号认证，无需注册。"}},
+            status_code=409,
+            headers={"Cache-Control": "no-store"},
+        )
     client_key = request.client.host if request.client else "unknown"
     retry_after = _register_limiter.retry_after(client_key)
     if retry_after > 0:
@@ -483,8 +517,9 @@ def auth_login(request: Request, body: LoginInput):
                     status_code=403,
                     headers={"Cache-Control": "no-store"},
                 )
-            role = "member"
-            canonical_user = record["username"]
+            if record["status"] == "approved":
+                role = "member"
+                canonical_user = record["username"]
 
     if role is None or canonical_user is None:
         _rate_limiter.record_failure(client_key)

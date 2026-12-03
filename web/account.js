@@ -209,10 +209,16 @@ function renderIncome({as_of: stamp, totals, daily, incomplete, balance_curve: c
 }
 
 async function poll(path, render, status, errorNode, interval) {
+  let redirected = false;
   try {
     const response = await fetch(path, {cache: "no-store", signal: AbortSignal.timeout(12000)});
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error.message);
+    if (response.status === 401) {
+      redirected = true;
+      window.location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search));
+      return;
+    }
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error?.message ?? `HTTP ${response.status}`);
     render(body);
     el(errorNode).hidden = true;
   } catch (error) {
@@ -222,7 +228,7 @@ async function poll(path, render, status, errorNode, interval) {
       el(status).textContent = `数据更新暂停 · ${el(status).textContent}`;
     }
   } finally {
-    setTimeout(() => poll(path, render, status, errorNode, interval), interval);
+    if (!redirected) setTimeout(() => poll(path, render, status, errorNode, interval), interval);
   }
 }
 

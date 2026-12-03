@@ -35,7 +35,7 @@ from .web_auth import (
     WebAuthConfig,
     authenticated_session,
     default_user_store_path,
-    is_account_path,
+    is_admin_only_path,
     is_public_path,
     login_redirect_url,
     router as auth_router,
@@ -47,11 +47,21 @@ async def lifespan(app):
     autostart = (TypeAdapter(dict[Instrument, MonitorOptions]).validate_json(os.getenv("SPOT_AUTOSTART_MONITORS", "{}"))
                  if binance.mode == "off" else {})
 
+    bridge = None
+    queued_signals = []
+    queued_trades = []
+
     def forward_signal(signal):
-        bridge.publish(signal)
+        if bridge is None:
+            queued_signals.append(signal)
+        else:
+            bridge.publish(signal)
 
     def forward_trade(notice):
-        bridge.publish_trade(notice)
+        if bridge is None:
+            queued_trades.append(notice)
+        else:
+            bridge.publish_trade(notice)
 
     if binance.mode == "off":
         runtime = live_monitors(ROOT / "data" / "perpetual-signals.jsonl", INSTRUMENTS, forward_signal, on_trade=forward_trade)
@@ -62,6 +72,12 @@ async def lifespan(app):
         research = WechatResearch(monitors, monitors[INSTRUMENTS[0]].model_client, user_store=user_store)
         bridge = WechatBridge(ILink(wechat_client), BindingStore(ROOT / "data" / "wechat" / "binding.json"),
                               research.answer, signal_message, research.active)
+        for signal in queued_signals:
+            bridge.publish(signal)
+        for notice in queued_trades:
+            bridge.publish_trade(notice)
+        queued_signals.clear()
+        queued_trades.clear()
         app.state.perpetual, app.state.wechat = monitors, bridge
         app.state.wechat_research = research
         app.state.user_store = user_store
@@ -106,9 +122,9 @@ async def local_origin(request: Request, call_next):
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["X-Frame-Options"] = "DENY"
             return response
-        if not session.is_admin and is_account_path(request.url.path):
+        if not session.is_admin and is_admin_only_path(request.url.path, request.method):
             if request.url.path.startswith("/api/"):
-                response = JSONResponse({"error": {"code": "FORBIDDEN", "message": "仅管理员账号可访问账户页面。"}}, status_code=403)
+                response = JSONResponse({"error": {"code": "FORBIDDEN", "message": "仅管理员账号可访问该接口或执行此操作。"}}, status_code=403)
             else:
                 response = RedirectResponse(url="/", status_code=302)
             response.headers["Cache-Control"] = "no-store"
