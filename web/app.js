@@ -178,6 +178,7 @@ function renderPortfolio() {
   $("#portfolio-result").replaceChildren(...nodes);
 }
 
+$("#source").addEventListener("change", () => { $("#exchange").disabled = $("#source").value === "synthetic"; });
 $("#analysis-form").addEventListener("submit", generate);
 $("#export-button").addEventListener("click", () => { window.location.href = `/api/reports/${report.snapshot_id}/markdown`; });
 $("#portfolio-form").addEventListener("submit", async (event) => {
@@ -219,6 +220,7 @@ $("#import-form").addEventListener("submit", async (event) => {
 });
 
 async function initialize() {
+  $("#exchange").disabled = $("#source").value === "synthetic";
   const health = await request("/api/health");
   $("#provider-status").textContent = health.model_configured ? "深度研判已配置" : "基础分析可用 · 模型待配置";
   $("#insight-button").disabled = !health.model_configured;

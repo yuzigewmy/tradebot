@@ -197,6 +197,11 @@ html.role-member .workspace-nav a[href="/account"],
 html.role-member .workspace-nav a[href="/wechat"] {
   display: none !important;
 }
+html.role-member .execution-summary a[href="/wechat"] {
+  pointer-events: none;
+  text-decoration: none;
+  cursor: default;
+}
 
 /* Main shell & typography */
 main {
@@ -272,7 +277,7 @@ label {
   font-weight: 500;
   color: var(--muted);
 }
-.toolbar label { min-width: 148px; }
+.toolbar label { min-width: 164px; }
 .toolbar-note {
   color: var(--muted);
   font-size: 12px;

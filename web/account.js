@@ -209,26 +209,38 @@ function renderIncome({as_of: stamp, totals, daily, incomplete, balance_curve: c
 }
 
 async function poll(path, render, status, errorNode, interval) {
-  let redirected = false;
+  let stop = false;
+  let statusText = "";
   try {
     const response = await fetch(path, {cache: "no-store", signal: AbortSignal.timeout(12000)});
     if (response.status === 401) {
-      redirected = true;
+      stop = true;
       window.location.replace("/login?next=" + encodeURIComponent(location.pathname + location.search));
       return;
     }
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(body.error?.message ?? `HTTP ${response.status}`);
+    if (!response.ok) {
+      if (response.status === 403 || response.status === 409) {
+        stop = true;
+        statusText = response.status === 409 ? "当前未连接币安合约钱包" : "无权读取账户数据";
+      }
+      throw new Error(body.error?.message ?? `HTTP ${response.status}`);
+    }
     render(body);
     el(errorNode).hidden = true;
   } catch (error) {
     el(errorNode).textContent = error.message;
     el(errorNode).hidden = false;
-    if (!el(status).textContent.startsWith("数据更新暂停")) {
-      el(status).textContent = `数据更新暂停 · ${el(status).textContent}`;
+    const statusEl = el(status);
+    if (statusText) {
+      statusEl.textContent = statusText;
+    } else if (!statusEl.textContent.startsWith("数据更新暂停")) {
+      statusEl.textContent = statusEl.textContent.startsWith("正在读取")
+        ? "数据更新暂停"
+        : `数据更新暂停 · ${statusEl.textContent}`;
     }
   } finally {
-    if (!redirected) setTimeout(() => poll(path, render, status, errorNode, interval), interval);
+    if (!stop) setTimeout(() => poll(path, render, status, errorNode, interval), interval);
   }
 }
 

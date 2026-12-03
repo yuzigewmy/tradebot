@@ -194,3 +194,31 @@ def test_trade_child_revalidates_the_model_alert_and_still_sends_the_close(tmp_p
     assert [msg.text.splitlines()[:2] for msg in notices] == [["trade-life", "失败"] for _ in notices]
     assert all(len(msg.text.splitlines()) == 3 for msg in notices)
     assert "触及止损" in notices[-1].body
+
+
+def test_legacy_signal_without_stop_anchor_starts_and_settles_without_crash(tmp_path):
+    legacy = record(id="BTC-USDT-SWAP:legacy:d3", strategy="btc_squeeze_don14",
+                    trade_agent_id="trade-legacy", event={"setup": {"side": "long"}})
+    path = tmp_path / "signals.jsonl"
+    path.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+    notices = []
+
+    class SettledOutcomes:
+        def __init__(self, journal):
+            self.journal = journal
+
+        async def update(self, signal, end):
+            self.journal.outcomes[signal["id"]] = {"status": "stop_loss", "at": T0 + 2 * MINUTE, "price": 95.0}
+            return [[T0 + MINUTE, 100, 100, 95, 95, 10]]
+
+    async def scenario():
+        journal = SignalJournal(path)
+        agent = TradeAgent(legacy, SettledOutcomes(journal), None, None, notices.append)
+        assert agent.anchor is None
+        assert agent.observe([[T0 + MINUTE, 100, 100, 95, 95, 10]]) is None
+        await agent.run()
+        assert len(notices) == 1 and notices[0].kind == "closed" and notices[0].result == "失败"
+        async with live_monitors(path, ["BTC-USDT-SWAP"], on_trade=lambda notice: None) as monitors:
+            assert monitors["BTC-USDT-SWAP"].journal.for_instrument("BTC-USDT-SWAP")[0]["id"] == legacy["id"]
+
+    asyncio.run(scenario())

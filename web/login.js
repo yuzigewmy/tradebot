@@ -111,9 +111,10 @@
       if (data.authenticated && data.enabled) {
         const fallback = data.can_view_account ? "/account" : "/";
         const cleanNext = nextTarget.split("?")[0].replace(/\/+$/, "") || "/";
+        const lowerNext = cleanNext.replace(/\/+/g, "/").toLowerCase();
         const adminOnly = cleanNext === "/account" || cleanNext.startsWith("/account/")
           || cleanNext === "/wechat" || cleanNext.startsWith("/wechat/")
-          || cleanNext === "/static/account.html" || cleanNext === "/static/wechat.html";
+          || lowerNext === "/static/account.html" || lowerNext === "/static/wechat.html";
         const validNext = nextTarget.startsWith("/") && !nextTarget.startsWith("//")
           && !nextTarget.includes("\\") && !cleanNext.startsWith("/login")
           && !cleanNext.startsWith("/api/") && (data.can_view_account || !adminOnly);

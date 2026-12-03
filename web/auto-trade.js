@@ -94,6 +94,8 @@ function renderSummary() {
   byId("margin-budget").nextElementSibling.hidden = !enabled;
   byId("trade-leverage").nextElementSibling.hidden = !enabled;
   if (!wechat) {
+    const wechatLink = byId("wechat-state").previousElementSibling?.querySelector("a");
+    if (wechatLink) wechatLink.replaceWith("微信机器人");
     label("wechat-state", ["仅管理员可见"]);
     byId("wechat-delivery").textContent = "微信推送状态仅管理员可见";
   } else {

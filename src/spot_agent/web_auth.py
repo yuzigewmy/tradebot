@@ -13,6 +13,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import posixpath
 import re
 import secrets
 from tempfile import NamedTemporaryFile
@@ -293,7 +294,8 @@ def is_account_path(path: str) -> bool:
 
 def is_admin_only_path(path: str, method: str = "GET") -> bool:
     clean = path.split("?", 1)[0].rstrip("/") or "/"
-    if is_account_path(clean) or clean in ("/static/account.html", "/static/wechat.html"):
+    norm = posixpath.normpath("/" + clean.lstrip("/")).lower()
+    if is_account_path(clean) or norm in ("/static/account.html", "/static/wechat.html"):
         return True
     if clean == "/wechat" or clean.startswith("/wechat/") or clean == "/api/wechat" or clean.startswith("/api/wechat/"):
         return True
@@ -399,7 +401,8 @@ def login_page(request: Request):
     config = WebAuthConfig.from_env()
     session = authenticated_session(request, config) if config.enabled else None
     if not config.enabled:
-        return RedirectResponse(url=safe_next_path(request.query_params.get("next")), status_code=302)
+        default_home = "/account" if getattr(request.app.state, "binance_mode", "off") in ("demo", "live") else "/"
+        return RedirectResponse(url=safe_next_path(request.query_params.get("next"), default=default_home), status_code=302)
     if session is not None:
         default_home = "/account" if session.is_admin else "/"
         next_path = safe_next_path(request.query_params.get("next"), default=default_home, allow_account=session.is_admin)
@@ -478,7 +481,8 @@ async def auth_register(request: Request, body: RegisterInput):
 def auth_login(request: Request, body: LoginInput):
     config = WebAuthConfig.from_env()
     if not config.enabled:
-        return JSONResponse({"ok": True, "user": None, "role": "admin", "redirect": safe_next_path(body.next)})
+        default_home = "/account" if getattr(request.app.state, "binance_mode", "off") in ("demo", "live") else "/"
+        return JSONResponse({"ok": True, "user": None, "role": "admin", "redirect": safe_next_path(body.next, default=default_home)})
 
     client_key = request.client.host if request.client else "unknown"
     retry_after = _rate_limiter.retry_after(client_key)
