@@ -20,10 +20,10 @@ class BinanceRules:
     maximum: Decimal
     min_notional: Decimal
 
-    def quantity(self, limit_price, notional, *, sizing_price):
+    def quantity(self, mark_price, notional, *, sizing_price):
         steps = (notional / sizing_price / self.step).to_integral_value(rounding=ROUND_FLOOR)
         quantity = steps * self.step
-        if self.minimum <= quantity <= self.maximum and quantity * limit_price >= self.min_notional:
+        if self.minimum <= quantity <= self.maximum and quantity * mark_price >= self.min_notional:
             return quantity
 
 
@@ -47,7 +47,7 @@ class BinanceMarket:
             if (row["status"], row["contractType"], row["marginAsset"]) != ("TRADING", "PERPETUAL", "USDT"):
                 raise MarketError(f"币安 {symbol} 不是交易中的 USDT 永续")
             filters = {item["filterType"]: item for item in row["filters"]}
-            lot = filters["LOT_SIZE"]
+            lot = filters["MARKET_LOT_SIZE"]
             results[instrument] = BinanceRules(*map(Decimal, (filters["PRICE_FILTER"]["tickSize"], lot["stepSize"],
                                                                lot["minQty"], lot["maxQty"], filters["MIN_NOTIONAL"]["notional"])))
         return results

@@ -52,8 +52,8 @@
       </div>
       <ol id="trade-flow" class="trade-flow" role="list">
         <li><h3>收盘研判</h3><p>读取已收盘 K 线，按 BTC、ETH 或 SOL 策略判断入场条件。</p><span class="step-state" id="market-step">等待状态</span></li>
-        <li><h3>发布信号</h3><p>记录方向、入场限价、止盈和止损，同步微信。</p><span class="step-state" id="signal-step">等待状态</span></li>
-        <li><h3>自动开仓</h3><p>核对资金和盘口后提交限价单，未立即成交的部分由币安撤销。</p><span class="step-state" id="entry-step">等待状态</span></li>
+        <li><h3>发布信号</h3><p>记录方向、开仓参考价、止盈和止损，同步微信。</p><span class="step-state" id="signal-step">等待状态</span></li>
+        <li><h3>自动开仓</h3><p>信号发布后核对资金和退出价位，随即提交市价单。</p><span class="step-state" id="entry-step">等待状态</span></li>
         <li><h3>挂止盈止损</h3><p>按实际仓位先挂止损，再挂止盈。子 agent 跟踪并推送提前退出建议。</p><span class="step-state" id="protection-step">等待状态</span></li>
         <li><h3>平仓结案</h3><p>触发止盈止损或达到持仓期限时平仓，按币安成交核算结果并推送微信。</p><span class="step-state" id="close-step">等待状态</span></li>
       </ol>
@@ -68,7 +68,7 @@
       <p class="activity-empty" id="activity-empty" role="status">正在读取信号记录</p>
       <div class="table-scroll" id="activity-table" hidden>
         <table aria-labelledby="activity-heading">
-          <thead><tr><th scope="col">发布于（北京时间）</th><th scope="col">合约与方向</th><th scope="col">入场限价</th><th scope="col">止盈</th><th scope="col">止损</th><th scope="col">结果</th><th scope="col">子 agent ID</th></tr></thead>
+          <thead><tr><th scope="col">发布于（北京时间）</th><th scope="col">合约与方向</th><th scope="col">开仓参考价</th><th scope="col">止盈</th><th scope="col">止损</th><th scope="col">结果</th><th scope="col">子 agent ID</th></tr></thead>
           <tbody id="activity-rows"></tbody>
         </table>
       </div>

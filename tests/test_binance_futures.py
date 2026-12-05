@@ -24,10 +24,25 @@ def test_binance_warmup_does_not_promote_the_forming_kline():
     assert forming[0] == 180_000
 
 
-def test_binance_sizes_to_exchange_step_and_checks_min_notional_at_limit():
-    rules = BinanceRules(D("0.1"), D("0.001"), D("0.001"), D("10"), D("100"))
+def test_binance_sizes_to_market_lot_and_checks_min_notional_at_mark():
+    market = BinanceMarket(None, "demo")
+    filters = [
+        {"filterType": "PRICE_FILTER", "tickSize": "0.1"},
+        {"filterType": "LOT_SIZE", "stepSize": "0.001", "minQty": "0.001", "maxQty": "100"},
+        {"filterType": "MARKET_LOT_SIZE", "stepSize": "0.001", "minQty": "0.001", "maxQty": "10"},
+        {"filterType": "MIN_NOTIONAL", "notional": "100"},
+    ]
+
+    async def wire(path):
+        assert path == "/fapi/v1/exchangeInfo"
+        return {"symbols": [{"symbol": symbol, "status": "TRADING", "contractType": "PERPETUAL",
+                             "marginAsset": "USDT", "filters": filters} for symbol in ("BTCUSDT", "ETHUSDT", "SOLUSDT")]}
+
+    market.get = wire
+    rules = asyncio.run(market.rules())["BTC-USDT-SWAP"]
     assert rules.quantity(D("61499.9"), D("128.425925850"), sizing_price=D("61500")) == D("0.002")
     assert rules.quantity(D("49999"), D("128.425925850"), sizing_price=D("50000")) is None
+    assert rules.quantity(D("50000"), D("550000"), sizing_price=D("50000")) is None
 
 
 def test_sdk_reads_usdt_wallet_balance_when_preparing_each_order(monkeypatch):
@@ -75,7 +90,8 @@ def test_binance_signal_does_not_filter_depth_using_the_paper_budget(tmp_path):
     assert "钱包余额的 25% × 30 倍" in signal_message(published)
 
 
-def test_sdk_sends_entry_and_protection_with_distinct_client_ids(monkeypatch):
+@pytest.mark.parametrize("long, entry_side, stop_side", [(True, "BUY", "SELL"), (False, "SELL", "BUY")])
+def test_sdk_sends_market_entry_and_protection_with_distinct_client_ids(monkeypatch, long, entry_side, stop_side):
     import hashlib
     import hmac
     import json
@@ -102,13 +118,14 @@ def test_sdk_sends_entry_and_protection_with_distinct_client_ids(monkeypatch):
     monkeypatch.setattr(requests.Session, "request", request)
     sdk = BinanceFutures(BinanceSettings("demo", "test-key", "test-secret"))
     assert sdk.api is not None
-    assert sdk.enter("BTCUSDT", True, D("80000.1"), D("0.09"), "tb-test-entry", 1200)["executedQty"] == "0.03"
-    assert sdk.protect("BTCUSDT", True, D("79500.2"), "stop", "tb-test-sl")["algoStatus"] == "NEW"
+    assert sdk.enter("BTCUSDT", long, D("0.09"), "tb-test-entry", 1200)["executedQty"] == "0.03"
+    assert sdk.protect("BTCUSDT", long, D("79500.2"), "stop", "tb-test-sl")["algoStatus"] == "NEW"
     (_, entry_path, entry), (_, stop_path, stop) = calls
-    assert (entry_path, entry["side"], entry["timeInForce"], entry["newClientOrderId"], entry["recvWindow"]) == (
-        "/fapi/v1/order", "BUY", "IOC", "tb-test-entry", "1200")
+    assert (entry_path, entry["side"], entry["type"], entry["quantity"]) == ("/fapi/v1/order", entry_side, "MARKET", "0.09")
+    assert (entry["newClientOrderId"], entry["recvWindow"], entry["newOrderRespType"]) == ("tb-test-entry", "1200", "RESULT")
+    assert "price" not in entry and "timeInForce" not in entry and "reduceOnly" not in entry
     assert (stop_path, stop["side"], stop["type"], stop["closePosition"], stop["clientAlgoId"]) == (
-        "/fapi/v1/algoOrder", "SELL", "STOP_MARKET", "true", "tb-test-sl")
+        "/fapi/v1/algoOrder", stop_side, "STOP_MARKET", "true", "tb-test-sl")
     assert "quantity" not in stop
 
 
@@ -132,7 +149,7 @@ def test_trade_recovers_partial_fill_then_cancels_sibling_on_settlement(tmp_path
             if action == "prepare":
                 return D("100")
             if action == "enter":
-                assert args[:4] == ("BTCUSDT", True, D("80000.1"), D("0.037"))
+                assert args[:3] == ("BTCUSDT", True, D("0.037"))
                 raise BinanceError("network", unknown=True)
             if action == "order":
                 return filled
@@ -158,8 +175,8 @@ def test_trade_recovers_partial_fill_then_cancels_sibling_on_settlement(tmp_path
             return now
 
         async def quote(self, instrument):
-            return {"bid": 79999.9, "ask": 80000, "last": 80000, "mark": 80000,
-                    "ask_size": 2, "bid_size": 2, "ticker_at": now}
+            return {"bid": 80049.9, "ask": 80050, "last": 80050, "mark": 80050,
+                    "ask_size": 0.001, "bid_size": 2, "ticker_at": now}
 
     monkeypatch.setattr("spot_agent.binance_execution.now_ms", lambda: now)
     rules = BinanceRules(D(".1"), D(".001"), D(".001"), D("10"), D("100"))

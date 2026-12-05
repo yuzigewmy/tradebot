@@ -161,10 +161,9 @@ class BinanceFutures:
             raise BinanceError(f"{symbol} 杠杆档位不足以覆盖计划名义额")
         return margin_budget, notional_budget
 
-    def enter(self, symbol, long, price, quantity, client_id, window):
+    def enter(self, symbol, long, quantity, client_id, window):
         return self.request("new_order", symbol=symbol, side=enums.NewOrderSideEnum("BUY" if long else "SELL"),
-                            type=enums.NewOrderTypeEnum.LIMIT, time_in_force=enums.NewOrderTimeInForceEnum.IOC,
-                            price=amount(price), quantity=amount(quantity), new_client_order_id=client_id,
+                            type=enums.NewOrderTypeEnum.MARKET, quantity=amount(quantity), new_client_order_id=client_id,
                             recv_window=window, new_order_resp_type=enums.NewOrderNewOrderRespTypeEnum.RESULT)
 
     def protect(self, symbol, long, trigger, leg, client_id):

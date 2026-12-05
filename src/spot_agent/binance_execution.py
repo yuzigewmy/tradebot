@@ -190,7 +190,7 @@ class BinanceTrade:
             return
         quantity = d(order["executedQty"])
         if not quantity:
-            return self.finish({"status": "entry_unfilled"}, "失败", "限价单未成交，入场结束。")
+            return self.finish({"status": "entry_unfilled"}, "失败", "入场单未成交，入场结束。")
         position = await self.sdk.call("position", self.symbol)
         if position is None:
             await self.stop_advice()
@@ -216,10 +216,10 @@ class BinanceTrade:
     async def submit_entry(self):
         if self.market.now() >= self.signal["expires_at"]:
             return self.finish({"status": "entry_expired"}, "失败", "已过入场窗口。")
-        limit = d(self.signal["entry"])
+        reference = d(self.signal["entry"])
         try:
             if "risk_percent" in self.signal:
-                unit_risk = abs(limit - d(self.signal["stop_loss"])) / limit + 2 * (FEE_RATE + SLIPPAGE)
+                unit_risk = abs(reference - d(self.signal["stop_loss"])) / reference + 2 * (FEE_RATE + SLIPPAGE)
                 margin_budget, notional_budget = await self.sdk.call(
                     "prepare_risk", self.symbol, int(self.signal["leverage"]),
                     unit_risk, d(self.signal["risk_percent"]), d(self.signal["max_notional_multiple"]),
@@ -232,25 +232,22 @@ class BinanceTrade:
                 raise
             return self.finish({"status": "entry_rejected"}, "失败", f"下单前核验失败（{exc}）。")
         quote = await self.market.quote(self.signal["instrument"])
-        bid, ask, last = (d(quote[key]) for key in ("bid", "ask", "last"))
+        ask, last, mark = (d(quote[key]) for key in ("ask", "last", "mark"))
         low, high = sorted((d(self.signal["stop_loss"]), d(self.signal["take_profit"])))
-        size_price = max(limit, ask, d(quote["mark"]))
-        quantity = self.rules.quantity(limit, notional_budget, sizing_price=size_price)
+        size_price = max(reference, ask, mark)
+        quantity = self.rules.quantity(mark, notional_budget, sizing_price=size_price)
         now = self.market.now()
         remaining = min(5000, self.signal["expires_at"] - now - 800)
-        if remaining <= 0 or now >= self.signal["expires_at"] - 500:
-            return self.finish({"status": "entry_expired"}, "失败", "报价核验结束时已过入场窗口。")
+        if remaining <= 0:
+            return self.finish({"status": "entry_expired"}, "失败", "剩余入场时间不足以提交订单。")
         if quantity is None:
             return self.finish({"status": "entry_rejected"}, "失败",
                                f"{margin_budget:f} USDT 保证金预算对应的仓位不符合币安数量或最小名义额限制。")
-        book_quantity = d(quote["ask_size" if self.long else "bid_size"])
-        if (book_quantity < quantity or not low < last < high
-                or (ask > limit if self.long else bid < limit)
-                or not -500 <= self.market.now() - quote["ticker_at"] <= 2000):
-            return self.finish({"status": "entry_unfilled"}, "失败", "当前币安盘口无法按计划限价入场。")
-        self.save(entry_sent=self.market.now(), margin_budget=f"{margin_budget:f}")
+        if not low < last < high:
+            return self.finish({"status": "entry_unfilled"}, "失败", "币安最新成交价已越过退出价位。")
+        self.save(entry_sent=now, margin_budget=f"{margin_budget:f}")
         try:
-            order = await self.sdk.call("enter", self.symbol, self.long, limit, quantity, self.entry_id, remaining)
+            order = await self.sdk.call("enter", self.symbol, self.long, quantity, self.entry_id, remaining)
         except BinanceError as exc:
             if exc.unknown:
                 raise
