@@ -176,7 +176,7 @@ async def settle_second(account, instrument, trade, mark, at, ticks):
     position = account.positions[instrument]
     if mark is not None:
         account.marks[instrument] = d(mark[4])
-    # OKX carries forward the previous price in seconds with no trades.
+    # Carry forward the previous price in seconds with no trades.
     if trade is not None and trade[5] == 0:
         trade = None
     trigger = exit_trigger(position, trade, mark)

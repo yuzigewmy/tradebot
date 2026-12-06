@@ -1,7 +1,11 @@
 (() => {
   const THEME_KEY = "tb_theme";
   const urlTheme = new URLSearchParams(window.location.search).get("theme");
-  const savedTheme = urlTheme === "light" || urlTheme === "dark" ? urlTheme : localStorage.getItem(THEME_KEY);
+  let storedTheme = null;
+  try {
+    storedTheme = localStorage.getItem(THEME_KEY);
+  } catch {}
+  const savedTheme = urlTheme === "light" || urlTheme === "dark" ? urlTheme : storedTheme;
   const initialTheme = savedTheme === "light" || savedTheme === "dark" ? savedTheme : "dark";
   document.documentElement.dataset.theme = initialTheme;
 
@@ -45,7 +49,9 @@
   themeBtn.addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
     document.documentElement.dataset.theme = next;
-    localStorage.setItem(THEME_KEY, next);
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {}
     syncThemeLabel();
     window.dispatchEvent(new CustomEvent("tb:themechange", { detail: { theme: next } }));
   });
@@ -56,7 +62,7 @@
     live: "BINANCE LIVE",
     demo: "BINANCE DEMO",
     quotes: "BINANCE FEED",
-    off: "OKX RESEARCH",
+    off: "BINANCE IDLE",
   };
 
   fetch("/api/auth/status", { cache: "no-store" })

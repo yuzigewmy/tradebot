@@ -1,4 +1,4 @@
-"""Resolve each signal independently from OKX's ordered executions."""
+"""Resolve each signal independently from ordered executions."""
 
 import asyncio
 from dataclasses import dataclass

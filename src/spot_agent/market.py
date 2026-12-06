@@ -79,7 +79,7 @@ def fetch_market(exchange_id, symbol, count=600):
         duration = TIMEFRAMES[timeframe]
         since = (as_of // duration - count) * duration
         rows = []
-        limit = 300 if exchange_id == "okx" else 1000
+        limit = 1000
         for _ in range(4):
             page = exchange.fetch_ohlcv(symbol, timeframe, since=since, limit=limit)
             if not page:

@@ -76,7 +76,7 @@ def test_account_reader_attaches_cached_fx_and_handles_fx_failure(monkeypatch):
     def fake_fx():
         nonlocal calls
         calls += 1
-        return {"usd_cny": Decimal("6.664"), "as_of": 2, "source": "OKX"}
+        return {"usd_cny": Decimal("6.664"), "as_of": 2, "source": "ExchangeRate-API"}
 
     monkeypatch.setattr(account_api, "fetch_usd_cny", fake_fx)
     first = asyncio.run(reader.read("snapshot"))
@@ -90,3 +90,11 @@ def test_account_reader_attaches_cached_fx_and_handles_fx_failure(monkeypatch):
     monkeypatch.setattr(account_api, "fetch_usd_cny", lambda: (_ for _ in ()).throw(httpx.ConnectError("offline")))
     failed = asyncio.run(reader_fail.read("snapshot"))
     assert failed["fx"] is None
+
+    # F-9: Malformed FX responses (null rates, Infinity, boolean) never raise 500 or cache non-finite rates
+    for bad_body in ({"rates": None}, {"rates": {"CNY": None}}, {"rates": {"CNY": "Infinity"}}, {"rates": {"CNY": True}}):
+        monkeypatch.setattr(account_api.httpx, "get", lambda url, timeout=4.0, b=bad_body: httpx.Response(200, json=b, request=httpx.Request("GET", url)))
+        monkeypatch.setattr(account_api, "fetch_usd_cny", account_api.fetch_usd_cny)
+        r = AccountReader(settings=None)
+        monkeypatch.setattr(r, "fetch", lambda section: {"mode": "live", "as_of": 1})
+        assert asyncio.run(r.read("snapshot"))["fx"] is None

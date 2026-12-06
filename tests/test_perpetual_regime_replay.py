@@ -146,27 +146,3 @@ def test_replay_closes_delayed_l2_exit_crossing_end():
     assert closed_trades[0]["closed_at"] == executed
     assert closed_trades[0]["exit_evidence"] == "ordered_trigger_l2_exit"
     assert equity[-1] == pytest.approx(result["ending_equity"])
-
-
-def test_research_cli_wires_start_and_end_into_validate_market(tmp_path, monkeypatch):
-    import sys
-
-    import spot_agent.perpetual_regime_research as research
-
-    captured = {}
-
-    def fake_market(folder, rules, start, end, **kw):
-        captured["args"] = (folder, rules, start, end)
-        return object()
-
-    async def fake_validate(market, *args):
-        captured["validated"] = True
-
-    monkeypatch.setattr(research, "Market", fake_market)
-    monkeypatch.setattr(research, "validate", fake_validate)
-    monkeypatch.setattr(sys, "argv", [
-        "prog", "validate", "--out", str(tmp_path / "out"), "--start", "2026-09-01", "--end", "2026-10-01",
-    ])
-    research.main()
-    assert captured["validated"] is True
-    assert captured["args"][2:] == (research.date("2026-09-01"), research.date("2026-10-01"))

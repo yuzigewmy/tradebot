@@ -1,7 +1,7 @@
 const byId = (id) => document.getElementById(id);
 const clock = new Intl.DateTimeFormat("zh-CN", {month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZone: "Asia/Shanghai"});
 const price = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 8});
-const environments = {live: "币安实盘", demo: "币安 Demo", quotes: "币安行情", off: "OKX 模拟"};
+const environments = {live: "币安实盘", demo: "币安 Demo", quotes: "币安行情", off: "币安待机"};
 const strategies = {
   btc_squeeze_don14: "BTC 专属 D3 · 4H挤压 + 1D唐奇安14（15×）",
   btc_daily_don20: "BTC 专属 D6 · 1D唐奇安20 慢速海龟（12×）",

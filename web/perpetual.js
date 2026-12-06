@@ -87,7 +87,7 @@ function render() {
   const fixedSignal = snapshot.selected_strategy in strategyPeriods;
   const binance = snapshot.exchange === "Binance";
   const mode = snapshot.execution_mode;
-  const marketLabel = {quotes: "币安行情", demo: "币安 Demo", live: "币安实盘"}[mode] ?? "OKX";
+  const marketLabel = {quotes: "币安行情", demo: "币安 Demo", live: "币安实盘", off: "币安待机"}[mode] ?? "币安行情";
   const canTrade = mode === "demo" || mode === "live";
   const sizing = snapshot.risk_percent != null
     ? `单笔风险 ${snapshot.risk_percent}% 逐仓 · ${snapshot.leverage} 倍`
@@ -295,9 +295,12 @@ function renderEvidence(fixedSignal) {
   }
   $("#review-meta").textContent = `${clock(review.closed_at)} 收盘 · ${review.note}`;
   $("#review-cost").textContent = review.candidate?.cost_to_stop !== undefined ? `成本占止损距离 ${(review.candidate.cost_to_stop * 100).toFixed(1)}%` : "";
-  $("#review-summary").textContent = review.result?.summary ?? "";
-  $("#review-counter").textContent = review.result ? `失效关注：${review.result.counter_evidence.join("；")}` : "";
-  $("#review-evidence").textContent = review.result?.evidence.join(" · ") ?? "";
+  const result = snapshot.mode === "signals" ? review.result : null;
+  $("#review-summary").textContent = result?.analysis ?? "";
+  const counter = result?.counter_evidence;
+  $("#review-counter").textContent = counter ? `失效关注：${Array.isArray(counter) ? counter.join("；") : counter}` : "";
+  const evidenceIds = Array.isArray(result?.evidence_ids) ? result.evidence_ids : [];
+  $("#review-evidence").textContent = result ? [result.model, result.service_tier, evidenceIds.join(" / ")].filter(Boolean).join(" · ") : "";
 }
 
 function renderSignals() {
@@ -394,7 +397,6 @@ function selectPeriod(value) {
 
 function syncInstrumentControls() {
   const inst = $("#instrument").value;
-  const binance = snapshot?.exchange === "Binance";
   $(`#strategy-select [value="${btcSqueezeStrategy}"]`).disabled = inst !== "BTC-USDT-SWAP";
   $(`#strategy-select [value="${btcDon20Strategy}"]`).disabled = inst !== "BTC-USDT-SWAP";
   $(`#strategy-select [value="${ethWideStStrategy}"]`).disabled = inst !== "ETH-USDT-SWAP";
@@ -405,9 +407,6 @@ function syncInstrumentControls() {
   $(`#strategy-select [value="${macroSteadyStrategy}"]`).disabled = false;
   $(`#strategy-select [value="${compressionStrategy}"]`).disabled = inst !== "ETH-USDT-SWAP";
   $(`#strategy-select [value="${btcStrategy}"]`).disabled = inst !== "BTC-USDT-SWAP";
-  for (const okxOnly of ["all", "channel_breakout", "trend_pullback"]) {
-    $(`#strategy-select [value="${okxOnly}"]`).disabled = binance;
-  }
   $('[data-period="4h"]').hidden = false;
 }
 

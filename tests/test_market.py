@@ -14,7 +14,7 @@ def test_closed_candles_and_gap_are_explicit():
 
 def test_ohlcv_invalid_range_is_rejected_at_data_boundary():
     with pytest.raises(ValueError, match="OHLC"):
-        build_frame([[0, 10, 9, 8, 11, 1]], "okx", "BTC/USDT", "1h", "live", 7200000)
+        build_frame([[0, 10, 9, 8, 11, 1]], "binance", "BTC/USDT", "1h", "live", 7200000)
 
 
 def test_demo_uses_same_underlying_hourly_market():

@@ -1,4 +1,4 @@
-"""Select perpetual setups using completed OKX candles."""
+"""Select perpetual setups using completed closed candles."""
 
 from dataclasses import dataclass
 from itertools import product

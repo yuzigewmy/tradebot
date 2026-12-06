@@ -24,7 +24,6 @@ from .binance_sdk import BinanceSettings
 from .contracts import AnalyzeInput, ImportInput, InsightInput, PortfolioInput
 from .market import MarketFrame
 from .perpetual_api import INSTRUMENTS, Instrument, MonitorOptions, router as perpetual_router
-from .perpetual_monitor import live_monitors
 from .service import ROOT, analyze, assemble, import_analysis, load_report
 from .wechat_api import router as wechat_router
 from .wechat_bridge import BindingStore, WechatBridge
@@ -48,16 +47,17 @@ async def lifespan(app):
     autostart = (TypeAdapter(dict[Instrument, MonitorOptions]).validate_json(os.getenv("SPOT_AUTOSTART_MONITORS", "{}"))
                  if binance.mode == "off" else {})
 
+    bridge = None
+
     def forward_signal(signal):
-        bridge.publish(signal)
+        if bridge is not None:
+            bridge.publish(signal)
 
     def forward_trade(notice):
-        bridge.publish_trade(notice)
+        if bridge is not None:
+            bridge.publish_trade(notice)
 
-    if binance.mode == "off":
-        runtime = live_monitors(ROOT / "data" / "perpetual-signals.jsonl", INSTRUMENTS, forward_signal, on_trade=forward_trade)
-    else:
-        runtime = binance_monitors(ROOT / "data", binance, forward_signal, forward_trade)
+    runtime = binance_monitors(ROOT / "data", binance, forward_signal, forward_trade)
     async with httpx.AsyncClient() as wechat_client, runtime as monitors:
         user_store = UserStore(default_user_store_path())
         research = WechatResearch(monitors, monitors[INSTRUMENTS[0]].model_client, user_store=user_store)

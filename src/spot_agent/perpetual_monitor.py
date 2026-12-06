@@ -1,11 +1,11 @@
-"""Live OKX subscription and one independent review worker per instrument."""
+"""Live perpetual monitor base class and per-instrument signal review worker."""
 
 import asyncio
 from collections import deque
-from contextlib import asynccontextmanager
 import hashlib
 import json
 import logging
+import time
 
 import aiohttp
 import httpx
@@ -22,13 +22,11 @@ from .perpetual_dual import (DUAL_COOLDOWN_MINUTES, DUAL_POLICY, DUAL_STRATEGY,
 from .perpetual_macro import (MACRO_POLICIES, MACRO_STRATEGIES, macro_a1_setup, macro_a1_signal_candidate)
 from .perpetual_router import (AUTO_REGIME_POLICY, AUTO_REGIME_STRATEGY,
                                auto_regime_setup, auto_regime_signal_candidate)
-from .perpetual_history import OkxHistory
-from .perpetual_market import CHANNELS, HISTORY_LIMIT, OKX_CANDLES_WS, MarketError, closed_windows, history, instrument_rules, now_ms, parse_candle, quote
-from .perpetual_outcomes import SignalOutcomes, entry_second
+from .perpetual_market import CHANNELS, HISTORY_LIMIT, MarketError, closed_windows, now_ms
+from .perpetual_outcomes import entry_second
 from .perpetual_regime_terms import CLOCK_SKEW_MS, FIXED_COOLDOWN_MINUTES, FIXED_ENTRY_WINDOW, fixed_signal_candidate
 from .perpetual_review import refresh_candidate, review_event, review_setup, review_timeout
 from .perpetual_strategy import PROFILES, detect_setup, detect_trend_setup, exits_touched, priced_candidate, signal_cooldown
-from .perpetual_trade import TradeAgent
 
 MINUTE = TIMEFRAMES["1m"]
 FIXED_STRATEGIES = {BTC_STRATEGY: BTC_POLICY, COMPRESSION_STRATEGY: COMPRESSION_POLICY, DUAL_STRATEGY: DUAL_POLICY, AUTO_REGIME_STRATEGY: AUTO_REGIME_POLICY, **MACRO_POLICIES, **DEDICATED_POLICIES}
@@ -36,10 +34,11 @@ logger = logging.getLogger(__name__)
 
 
 class SignalJournal:
-    def __init__(self, path, on_signal=None, *, follow_trades=False):
+    def __init__(self, path, on_signal=None, *, follow_trades=False, track_unsettled=True):
         self.path = path
         self.on_signal = on_signal
         self.follow_trades = follow_trades
+        self.track_unsettled = track_unsettled
         self._seq = 0
         self._recent = {}
         self._unsettled = {}
@@ -60,10 +59,14 @@ class SignalJournal:
 
     def _remember(self, record):
         bucket = self._recent.setdefault(record["instrument"], deque(maxlen=120))
-        self._unsettled.pop(record["id"], None)
+        record_id = record["id"]
+        self._unsettled.pop(record_id, None)
+        if any(existing["id"] == record_id for _, existing in bucket):
+            filtered = deque((item for item in bucket if item[1]["id"] != record_id), maxlen=bucket.maxlen)
+            self._recent[record["instrument"]] = bucket = filtered
         if len(bucket) == bucket.maxlen:
             evicted_seq, evicted = bucket[0]
-            if self._is_unsettled(evicted["id"]):
+            if self.track_unsettled and self._is_unsettled(evicted["id"]):
                 self._unsettled[evicted["id"]] = (evicted_seq, evicted)
         bucket.append((self._seq, record))
         self._seq += 1
@@ -77,6 +80,7 @@ class SignalJournal:
         return [record for _, record in items]
 
     def save_outcome(self, signal_id, outcome):
+        self.outcome_path.parent.mkdir(parents=True, exist_ok=True)
         with self.outcome_path.open("a", encoding="utf-8") as target:
             target.write(json.dumps([signal_id, outcome], allow_nan=False) + "\n")
         self.outcomes[signal_id] = outcome
@@ -102,7 +106,7 @@ class SignalJournal:
 
 
 class PerpetualMonitor:
-    exchange = "OKX"
+    exchange = "Binance"
 
     def __init__(self, instrument, market_client, model_client, journal, paper=None, *, profile="v2"):
         self.instrument = instrument
@@ -192,42 +196,7 @@ class PerpetualMonitor:
                 await asyncio.sleep(3)
 
     async def stream(self):
-        async with self.market_client.ws_connect(OKX_CANDLES_WS, timeout=aiohttp.ClientWSTimeout(ws_close=2)) as ws:
-            await ws.send_json({"op": "subscribe", "args": [{"channel": channel, "instId": self.instrument} for channel in self.channels]})
-            self.rules, *series = await asyncio.gather(
-                instrument_rules(self.market_client, self.instrument),
-                *(history(self.market_client, self.instrument, tf) for tf in self.channels.values()),
-            )
-            self.tick = self.rules.tick
-            for timeframe, (rows, current) in zip(self.channels.values(), series, strict=True):
-                self.bars[timeframe], self.forming[timeframe] = rows, current
-            self.status, self.market_note = "online", "OKX 行情已连接"
-            self.skip_through = self.now() // MINUTE * MINUTE
-            self.last_evaluated = 0
-            self.evaluate()
-            while True:
-                try:
-                    message = await ws.receive(timeout=20)
-                except TimeoutError:
-                    await ws.send_str("ping")
-                    message = await ws.receive(timeout=6)
-                if message.type is not aiohttp.WSMsgType.TEXT:
-                    raise MarketError("OKX candle WebSocket disconnected")
-                if self.now() - self.bars["1m"][-1][0] > 2 * MINUTE + 20_000:
-                    raise MarketError("OKX 一分钟收盘确认超时，需要重同步")
-                if message.data == "pong":
-                    continue
-                packet = json.loads(message.data)
-                if "event" in packet:
-                    if packet["event"] == "error":
-                        raise MarketError(f"OKX 订阅失败（{packet['code']}）")
-                    continue
-                timeframe = self.channels[packet["arg"]["channel"]]
-                changed = False
-                for raw in packet["data"]:
-                    changed = self.ingest(timeframe, *parse_candle(raw)) or changed
-                if changed:
-                    self.evaluate()
+        raise NotImplementedError("仅支持币安永续行情")
 
     def ingest(self, timeframe, row, confirmed):
         bars, current = self.bars[timeframe], self.forming[timeframe]
@@ -320,15 +289,18 @@ class PerpetualMonitor:
         return now_ms()
 
     async def get_quote(self, **options):
-        return await quote(self.market_client, self.instrument, **options)
+        raise NotImplementedError("仅支持币安永续行情")
 
     async def history(self, timeframe):
-        return await history(self.market_client, self.instrument, timeframe)
+        raise NotImplementedError("仅支持币安永续行情")
 
     def previous_outcome(self, previous):
         return self.journal.outcomes.get(previous["id"])
 
     def has_open_trade(self):
+        return False
+
+    def open_trade_expiring(self, at):
         return False
 
     def fixed_candidate(self, policy, setup, market_quote, published_at):
@@ -379,12 +351,13 @@ class PerpetualMonitor:
         if self.latest_job is not job:
             return
         self.last_quote = refreshed
-        candidate, issue = refresh_candidate(candidate, setup, refreshed, self.tick, self.forming["1m"], self.now(), profile=self.profile)
+        published_at = max(end, self.now())
+        candidate, issue = refresh_candidate(candidate, setup, refreshed, self.tick, self.forming["1m"], published_at, profile=self.profile)
         if issue:
             self.review_state.update(status="discarded", note=issue)
             return
         signal = {
-            **candidate, "instrument": self.instrument, "published_at": self.now(),
+            **candidate, "instrument": self.instrument, "published_at": published_at,
             "id": f"{self.instrument}:{end}:{candidate['policy_id']}", "event": event, "trigger_candle": job["trigger_candle"], "verified_quote": refreshed,
             "model_review": result,
         }
@@ -393,9 +366,20 @@ class PerpetualMonitor:
     async def review_fixed_signal(self, job, policy):
         end, setup = job["closed_at"], job["setup"]
         entry_at = end + MINUTE
-        await asyncio.sleep(max(0, entry_at - self.now()) / 1000)
-        if self.latest_job is not job:
-            return
+        deadline = entry_at + FIXED_ENTRY_WINDOW
+        for _ in range(5):
+            wait_ms = entry_at - self.now()
+            if wait_ms <= 0:
+                break
+            await asyncio.sleep(wait_ms / 1000)
+            if self.latest_job is not job:
+                return
+        if self.has_open_trade() and self.open_trade_expiring(entry_at):
+            wait_until = time.monotonic() + 12.0
+            while self.has_open_trade() and time.monotonic() < wait_until and self.now() + 2_000 < deadline:
+                await asyncio.sleep(0.5)
+                if self.latest_job is not job:
+                    return
         if self.has_open_trade():
             self.review_state.update(status="wait", note="该合约已有受管持仓，暂不发布新信号")
             return
@@ -412,9 +396,18 @@ class PerpetualMonitor:
                 self.review_state.update(status="wait", note="上一条信号仍在冷却期")
                 return
         self.review_state.update(status="reviewing", note="核对入场时间与一档盘口深度")
-        deadline = entry_at + FIXED_ENTRY_WINDOW
         while True:
-            market_quote = await self.get_quote()
+            try:
+                market_quote = await self.get_quote()
+            except (aiohttp.ClientError, MarketError, TimeoutError):
+                if self.latest_job is not job:
+                    return
+                if self.now() + 500 >= deadline:
+                    raise
+                await asyncio.sleep(0.5)
+                if self.latest_job is not job:
+                    return
+                continue
             if self.latest_job is not job:
                 return
             self.last_quote = market_quote
@@ -422,7 +415,9 @@ class PerpetualMonitor:
             candidate, reason = self.fixed_candidate(policy, setup, market_quote, published_at)
             if candidate is not None:
                 break
-            if entry_at <= market_quote["ticker_at"] <= published_at + CLOCK_SKEW_MS or published_at + 500 >= deadline:
+            if ((published_at >= entry_at and entry_at <= market_quote["ticker_at"] <= published_at + CLOCK_SKEW_MS)
+                    or market_quote["ticker_at"] >= deadline
+                    or published_at + 500 >= deadline):
                 self.review_state.update(status="wait", note=reason)
                 return
             await asyncio.sleep(0.5)
@@ -431,7 +426,7 @@ class PerpetualMonitor:
         signal = {**candidate, "instrument": self.instrument, "published_at": published_at,
                   "id": f"{self.instrument}:{end}:{policy.policy_id}", "event": job, "trigger_candle": job["trigger_candle"],
                   "verified_quote": market_quote, "model_review": None}
-        self.publish_signal(signal, candidate, "策略条件与盘口深度均通过，已发布模拟信号")
+        self.publish_signal(signal, candidate, "策略条件与盘口深度均通过，已发布策略信号")
 
     def publish_signal(self, signal, candidate, note):
         self.review_state["candidate"] = candidate
@@ -471,35 +466,3 @@ class PerpetualMonitor:
             "signals": [{**row, "outcome": self.journal.outcomes.get(row["id"], {"status": "pending"})} for row in signals],
             "active_signal_id": active_id,
         }
-
-
-@asynccontextmanager
-async def live_monitors(journal_path, instruments, on_signal=None, *, on_trade=None):
-    agents = set()
-
-    def assign(record):
-        if on_trade is not None and "trade_agent_id" in record:
-            agent = TradeAgent(record, outcomes, market_client, model_client, on_trade)
-            task = tasks.create_task(agent.run(), name=record["trade_agent_id"])
-            agents.add(task)
-            task.add_done_callback(agents.discard)
-
-    def publish(record):
-        assign(record)
-        if on_signal is not None:
-            on_signal(record)
-
-    journal = SignalJournal(journal_path, publish, follow_trades=on_trade is not None)
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12), trust_env=True) as market_client, httpx.AsyncClient() as model_client:
-        monitors = {key: PerpetualMonitor(key, market_client, model_client, journal) for key in instruments}
-        outcomes = SignalOutcomes(OkxHistory(market_client, journal_path.parent / "perpetual-outcome-market"), journal)
-        async with asyncio.TaskGroup() as tasks:
-            tracking = tasks.create_task(outcomes.run(skip_assigned=on_trade is not None))
-            for record in journal.records:
-                assign(record)
-            try:
-                yield monitors
-            finally:
-                await asyncio.gather(*(monitor.stop() for monitor in monitors.values()))
-                for task in (tracking, *agents):
-                    task.cancel()

@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from time import monotonic, time_ns
 from zoneinfo import ZoneInfo
 
@@ -19,7 +19,7 @@ from .perpetual_regime_terms import LEVERAGE
 router = APIRouter(prefix="/api/account", tags=["账户"])
 BEIJING = ZoneInfo("Asia/Shanghai")
 INCOME_LIMIT = 1000
-FX_URL = "https://www.okx.com/api/v5/market/exchange-rate"
+FX_URL = "https://open.er-api.com/v6/latest/USD"
 FX_TTL = 60
 INCOME_GROUPS = {"REALIZED_PNL": "realized", "COMMISSION": "commission", "FUNDING_FEE": "funding",
                  "TRANSFER": "transfer", "INTERNAL_TRANSFER": "transfer", "CROSS_COLLATERAL_TRANSFER": "transfer"}
@@ -99,11 +99,16 @@ def analyze_income(rows, days, wallet_balance=None):
 def fetch_usd_cny():
     response = httpx.get(FX_URL, timeout=4.0)
     response.raise_for_status()
-    rows = response.json()["data"]
-    rate = Decimal(rows[0]["usdCny"])
-    if rate <= 0:
+    body = response.json()
+    if not isinstance(body, dict) or not isinstance(body.get("rates"), dict):
+        raise ValueError("USD/CNY 汇率响应格式无效")
+    raw = body["rates"]["CNY"]
+    if isinstance(raw, bool) or raw is None:
         raise ValueError("USD/CNY 汇率无效")
-    return {"usd_cny": rate, "as_of": time_ns() // 1_000_000, "source": "OKX"}
+    rate = Decimal(str(raw))
+    if not rate.is_finite() or rate <= 0:
+        raise ValueError("USD/CNY 汇率无效")
+    return {"usd_cny": rate, "as_of": time_ns() // 1_000_000, "source": "ExchangeRate-API"}
 
 
 class AccountReader:
@@ -118,7 +123,7 @@ class AccountReader:
                 return self.cache["fx"][1]
             try:
                 fx = await asyncio.to_thread(fetch_usd_cny)
-            except (httpx.HTTPError, KeyError, IndexError, ValueError):
+            except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError, InvalidOperation):
                 return None
             self.cache["fx"] = (monotonic(), fx)
             return fx

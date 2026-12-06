@@ -53,6 +53,8 @@ class BinanceMonitor(PerpetualMonitor):
 
     async def stream(self):
         await self.market.sync_clock(signing=self.settings.trading)
+        if self.rules is None:
+            self.rules = (await self.market.rules())[self.instrument]
         self.tick = self.rules.tick
         clock = self.market.now()
         synced_at = clock
@@ -118,6 +120,15 @@ class BinanceMonitor(PerpetualMonitor):
     def has_open_trade(self):
         return self.ledger is not None and any(sig["instrument"] == self.instrument for sig, _ in self.ledger.pending())
 
+    def open_trade_expiring(self, at):
+        if self.ledger is None:
+            return False
+        trades = [(sig, state) for sig, state in self.ledger.pending() if sig["instrument"] == self.instrument]
+        return bool(trades) and all(
+            state.get("close_reason") or (sig.get("exit_at") is not None and sig["exit_at"] <= at)
+            for sig, state in trades
+        )
+
     def publish_signal(self, signal, candidate, note):
         tagged = signal | {"exchange": self.exchange, "execution_mode": self.settings.mode}
         super().publish_signal(tagged, candidate, "币安策略信号已发布")
@@ -129,7 +140,7 @@ class BinanceMonitor(PerpetualMonitor):
     def view(self):
         result = super().view()
         if self.selected_strategy == AUTO_REGIME_STRATEGY:
-            regime = (self.evaluation or {}).get("setup", {}).get("regime")
+            regime = ((self.evaluation or {}).get("setup") or {}).get("regime")
             lev = regime["active_leverage"] if regime else int(MACRO_PROFILES[MACRO_A1_AGGRESSIVE].leverage)
             risk = regime["active_risk_percent"] if regime else float(ROUTER_S10_RISK_PERCENT)
             result.update(execution_mode=self.settings.mode, risk_percent=risk, leverage=lev, margin_percent=None)
@@ -154,17 +165,22 @@ async def binance_monitors(directory, settings, on_signal, on_trade):
     async with (aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5), trust_env=True) as client,
                 httpx.AsyncClient() as model):
         market = BinanceMarket(client, settings.mode)
-        await market.sync_clock(signing=settings.trading)
-        rules = await market.rules()
         journal_path = directory / f"binance-{settings.mode}-signals.jsonl"
         if not settings.trading:
-            journal = SignalJournal(journal_path, on_signal)
-            monitors = {inst: BinanceMonitor(inst, market, model, journal, settings, rules[inst]) for inst in STRATEGIES}
+            rules = None
+            if settings.mode != "off":
+                await market.sync_clock(signing=False)
+                rules = await market.rules()
+            journal = SignalJournal(journal_path, on_signal, track_unsettled=False)
+            monitors = {inst: BinanceMonitor(inst, market, model, journal, settings,
+                                             None if rules is None else rules[inst]) for inst in STRATEGIES}
             try:
                 yield monitors
             finally:
                 await asyncio.gather(*(monitor.stop() for monitor in monitors.values()))
             return
+        await market.sync_clock(signing=True)
+        rules = await market.rules()
         directory.mkdir(parents=True, exist_ok=True)
         with (account_lock(directory / f"binance-{settings.mode}.lock.sqlite"),
               closing(sqlite3.connect(directory / f"binance-{settings.mode}.sqlite")) as database):
@@ -180,7 +196,7 @@ async def binance_monitors(directory, settings, on_signal, on_trade):
                 executor.enqueue(signal)
                 on_signal(signal)
 
-            journal = SignalJournal(journal_path, publish, follow_trades=True)
+            journal = SignalJournal(journal_path, publish, follow_trades=True, track_unsettled=False)
             monitors = {inst: BinanceMonitor(inst, market, model, journal, settings, rules[inst], ledger) for inst in STRATEGIES}
             for signal, state in ledger.pending():
                 executor.start(signal, state)
