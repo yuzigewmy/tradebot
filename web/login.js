@@ -103,6 +103,34 @@
   wirePasswordToggle(toggleBtn, passwordInput);
   wirePasswordToggle(toggleRegBtn, regPassword);
 
+  function safeNextTarget(raw, canViewAccount, fallback) {
+    const candidate = (raw || "").trim();
+    if (!candidate.startsWith("/") || candidate.startsWith("//") || candidate.includes("\\")) {
+      return fallback;
+    }
+    try {
+      const parsed = new URL(candidate, window.location.origin);
+      if (parsed.origin !== window.location.origin) return fallback;
+      const cleanPath = parsed.pathname.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+      if (cleanPath.startsWith("/login") || cleanPath === "/api" || cleanPath.startsWith("/api/")) {
+        return fallback;
+      }
+      if (!canViewAccount) {
+        const lower = cleanPath.toLowerCase();
+        if (
+          cleanPath === "/account" || cleanPath.startsWith("/account/") ||
+          cleanPath === "/wechat" || cleanPath.startsWith("/wechat/") ||
+          lower === "/static/account.html" || lower === "/static/wechat.html" || lower === "/static/auto-trade.html"
+        ) {
+          return fallback;
+        }
+      }
+      return candidate;
+    } catch {
+      return fallback;
+    }
+  }
+
   async function loadStatus() {
     try {
       const res = await fetch("/api/auth/status", { cache: "no-store" });
@@ -110,7 +138,7 @@
       const data = await res.json();
       if (data.authenticated && data.enabled) {
         const fallback = data.can_view_account ? "/account" : "/";
-        const dest = nextTarget.startsWith("/") && !nextTarget.startsWith("//") ? nextTarget : fallback;
+        const dest = safeNextTarget(nextTarget, Boolean(data.can_view_account), fallback);
         window.location.replace(dest);
         return;
       }

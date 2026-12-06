@@ -84,7 +84,7 @@ class SignalOutcomes:
         for minute in minutes:
             if not levels.may_exit(minute, MINUTE):
                 continue
-            seconds = await self.history.candles(TRADE, instrument, SECOND, minute[0], minute[0] + MINUTE)
+            seconds = await self.history.candles(TRADE, instrument, SECOND, minute[0], minute[0] + MINUTE, sparse=True)
             candidates = [row[0] for row in seconds if levels.may_exit(row, SECOND)]
             if not candidates:
                 raise MarketError("分钟与秒级成交记录不一致")

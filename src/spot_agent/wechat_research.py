@@ -185,7 +185,7 @@ class WechatResearch:
         try:
             async with asyncio.timeout(95):
                 reply = await self.run_chat(text, conversation)
-        except (AgentError, httpx.HTTPError, TimeoutError, json.JSONDecodeError) as error:
+        except (AgentError, httpx.HTTPError, TimeoutError, json.JSONDecodeError, ValueError, KeyError, IndexError) as error:
             log.warning("微信对话未完成（%s）", type(error).__name__)
             return "BOSS，本次模型对话未完成，请稍后再试。"
         conversation.append((text, reply))
@@ -318,7 +318,7 @@ class WechatResearch:
                     except KeyError as exc:
                         return {"error": str(exc).strip("'")}
                     return {"ok": True, "user": updated, "account_tab_visible": False}
-        except (MarketError, aiohttp.ClientError, ccxt.BaseError, TimeoutError, json.JSONDecodeError) as error:
+        except (MarketError, aiohttp.ClientError, ccxt.BaseError, TimeoutError, json.JSONDecodeError, ValueError, KeyError, IndexError) as error:
             log.warning("微信工具 %s 未取得数据（%s）", name, type(error).__name__)
             return {"error": "本次未取得该工具的数据"}
 

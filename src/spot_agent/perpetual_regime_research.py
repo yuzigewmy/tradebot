@@ -342,7 +342,7 @@ def main():
         older = Market(a.market / "untouched", rules, date("2026-02-23"), latest.start)
         asyncio.run(choose_regimes((older, latest), a.out, (a.first, a.second)))
     else:
-        m=Market(a.market,rules,split,date("2026-11-23"))
+        m = Market(a.market, rules, a.start, a.end)
         if a.stage=="historical-search":
             earlier=Market(a.market/"calibration",rules,date("2026-05-23"),split)
             asyncio.run(historical_search(m,earlier,a.out,(a.first,a.second)))

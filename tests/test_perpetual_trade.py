@@ -133,7 +133,7 @@ async def trade_lifecycle(tmp_path, monkeypatch, *, market_touches_stop=False):
     calls = []
 
     class WorkflowMarket:
-        async def candles(self, endpoint, instrument, step, start, end):
+        async def candles(self, endpoint, instrument, step, start, end, *, sparse=False):
             candles = {
                 T0: [T0, 100, 103, 99, 100, 10],
                 T0 + MINUTE: [T0 + MINUTE, 100, 100, 97, 97, 10],
@@ -194,3 +194,28 @@ def test_trade_child_revalidates_the_model_alert_and_still_sends_the_close(tmp_p
     assert [msg.text.splitlines()[:2] for msg in notices] == [["trade-life", "失败"] for _ in notices]
     assert all(len(msg.text.splitlines()) == 3 for msg in notices)
     assert "触及止损" in notices[-1].body
+
+
+@pytest.mark.parametrize("event_override", [
+    None,
+    {},
+    {"setup": None},
+    {"setup": {}},
+    {"setup": {"stop_anchor": None}},
+])
+def test_trade_agent_falls_back_to_stop_loss_when_stop_anchor_missing(event_override):
+    from decimal import Decimal
+
+    signal = record(trade_agent_id="trade-no-anchor")
+    if event_override is None:
+        signal.pop("event")
+    else:
+        signal["event"] = event_override
+    agent = TradeAgent(signal, None, None, None, None)
+    assert agent.anchor == Decimal("95")
+    prospect = agent.observe([[T0 + MINUTE, 100, 101, 96, 97, 10]])
+    assert prospect is None
+    assert agent.structure_breaks == 0
+
+    with_anchor = TradeAgent(record(trade_agent_id="trade-with-anchor"), None, None, None, None)
+    assert with_anchor.anchor == Decimal("98.0")

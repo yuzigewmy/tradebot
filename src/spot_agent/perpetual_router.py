@@ -135,7 +135,7 @@ def auto_regime_signal_candidate(instrument, setup, market_quote, rules, now, *,
     closed_at = setup["closed_at"]
     entry_at = closed_at + MINUTE
     expires_at = entry_at + FIXED_ENTRY_WINDOW
-    if not entry_at <= market_quote["ticker_at"] <= now or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
+    if not entry_at <= market_quote["ticker_at"] <= now + 5 * SECOND or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
         return None, "未取得入场时间窗内的新盘口"
 
     side = setup["side"]
@@ -144,12 +144,17 @@ def auto_regime_signal_candidate(instrument, setup, market_quote, rules, now, *,
     entry = adverse_tick(market_quote[entry_side], sign, rules.tick, SLIPPAGE)
 
     stop_dist = min(DUAL_MAX_STOP_PCT * float(entry), max(DUAL_MIN_STOP_PCT * float(entry), setup["stop_atr"] * setup["atr"]))
+    target_dist = d(stop_dist) * d(setup["target_r"])
+    if sign == -1:
+        target_dist = min(target_dist, entry * d("0.70"))
     stop = adverse_tick(entry - sign * d(stop_dist), -sign, rules.tick, 0)
-    target = adverse_tick(entry + sign * d(stop_dist) * d(setup["target_r"]), sign, rules.tick, 0)
+    target = adverse_tick(entry + sign * target_dist, sign, rules.tick, 0)
     stop_fill = adverse_tick(stop, -sign, rules.tick, SLIPPAGE)
     target_fill = adverse_tick(target, -sign, rules.tick, SLIPPAGE)
     risk = sign * (entry - stop_fill) + (entry + stop_fill) * FEE_RATE
     reward = sign * (target_fill - entry) - (entry + target_fill) * FEE_RATE
+    if stop <= 0 or target <= 0 or risk <= 0 or reward <= 0:
+        return None, "计算得到的止盈止损价位无效"
     exit_at = entry_at + setup["hold_minutes"] * MINUTE
 
     candidate = {
@@ -172,7 +177,8 @@ def auto_regime_signal_candidate(instrument, setup, market_quote, rules, now, *,
         return candidate, None
 
     account = PaperAccount({instrument: rules}, cash=CAPITAL, leverage=ROUTER_S10_LEVERAGE,
-                           risk=ROUTER_S10_RISK_PERCENT / Decimal("100"))
+                           risk=ROUTER_S10_RISK_PERCENT / Decimal("100"),
+                           max_notional_multiple=ROUTER_S10_MAX_NOTIONAL)
     state = account.enter(instrument, candidate, market_quote | {entry_side: entry}, now)
     if state != "entered":
         return None, ENTRY_ISSUES[state]

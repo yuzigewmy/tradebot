@@ -115,6 +115,9 @@ class BinanceMonitor(PerpetualMonitor):
             return self.ledger.outcome(previous["id"])
         return {"status": "public_signal"}
 
+    def has_open_trade(self):
+        return self.ledger is not None and any(sig["instrument"] == self.instrument for sig, _ in self.ledger.pending())
+
     def publish_signal(self, signal, candidate, note):
         tagged = signal | {"exchange": self.exchange, "execution_mode": self.settings.mode}
         super().publish_signal(tagged, candidate, "币安策略信号已发布")

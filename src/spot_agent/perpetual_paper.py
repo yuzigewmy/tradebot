@@ -47,9 +47,11 @@ class Position:
 
 
 class PaperAccount:
-    def __init__(self, rules, cash=INITIAL_CASH, leverage=LEVERAGE, risk=RISK_FRACTION, *, fixed_margin=None, funding_charge=None):
+    def __init__(self, rules, cash=INITIAL_CASH, leverage=LEVERAGE, risk=RISK_FRACTION, *,
+                 fixed_margin=None, funding_charge=None, max_notional_multiple=None):
         self.rules, self.cash, self.leverage, self.risk = rules, cash, leverage, risk
         self.fixed_margin, self.funding_charge = fixed_margin, funding_charge
+        self.max_notional_multiple = None if max_notional_multiple is None else d(max_notional_multiple)
         self.positions, self.marks = {}, {}
         self.trades, self.events = [], []
 
@@ -66,8 +68,15 @@ class PaperAccount:
         margin_per_contract = notional_per_contract / self.leverage
         fee_per_contract = notional_per_contract * FEE_RATE
         if self.fixed_margin is None:
-            cap = min(self.equity() * self.risk / (d(candidate["risk_per_unit"]) * rules.contract_value),
-                      self.cash / (margin_per_contract + fee_per_contract), d(quote[size_key]), rules.max_tier_size)
+            caps = [
+                self.equity() * self.risk / (d(candidate["risk_per_unit"]) * rules.contract_value),
+                self.cash / (margin_per_contract + fee_per_contract),
+                d(quote[size_key]),
+                rules.max_tier_size,
+            ]
+            if self.max_notional_multiple is not None:
+                caps.append(self.equity() * self.max_notional_multiple / notional_per_contract)
+            cap = min(caps)
         else:
             cap = self.fixed_margin / margin_per_contract
         contracts = (cap / rules.lot).to_integral_value(rounding=ROUND_FLOOR) * rules.lot
@@ -172,7 +181,9 @@ async def settle_second(account, instrument, trade, mark, at, ticks):
         trade = None
     trigger = exit_trigger(position, trade, mark)
     if trade and position.exit_at is not None and trade[0] >= position.exit_at and (trigger is None or trigger[0] != "liquidation"):
-        trigger = "time_limit", d(trade[1]), False
+        opening = d(trade[1])
+        if position.sign * (opening - position.stop) > 0 and position.sign * (opening - position.target) < 0:
+            trigger = "time_limit", opening, False
     if trigger is None:
         return
     reason, reference, ambiguous = trigger

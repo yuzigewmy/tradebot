@@ -37,3 +37,21 @@ def test_invalid_exit_unready_locked_or_exhausted_risk_blocks_additions(changes,
     assert result["additional_quantity"] == 0
     assert result["reasons"]
     assert result["max_sell_quantity"] <= 1
+
+
+def test_zero_equity_emits_only_zero_cash_reason():
+    result = assess_portfolio(inputs(quantity=0, available_quantity=0, cash=0), 100, True)
+    assert result["equity"] == 0
+    assert result["additional_quantity"] == 0
+    assert result["reasons"] == ["可用现金为0。"]
+    exhausted = assess_portfolio(inputs(risk_percent=0.1), 100, True)
+    assert "已有持仓已占满本次资金的风险预算。" in exhausted["reasons"]
+    capped = assess_portfolio(inputs(quantity=5, available_quantity=5, cash=500, max_weight_percent=50), 100, True)
+    assert "已达到单币权重上限。" in capped["reasons"]
+
+
+def test_exit_above_price_clamps_risk_per_new_coin_to_zero():
+    result = assess_portfolio(inputs(exit_price=110), 100, True)
+    assert result["risk_per_new_coin"] == 0
+    assert result["additional_quantity"] == 0
+    assert "退出参考价须低于当前价格，才能估计新增多头风险。" in result["reasons"]

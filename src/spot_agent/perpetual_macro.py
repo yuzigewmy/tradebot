@@ -159,6 +159,8 @@ def macro_a1_setup(windows, strategy):
     closed_at = d1_closed if use_m5 else h4_closed
     atr = d1_atr if use_m5 else h4_atr
     cur_close = d_close_cur if use_m5 else float(h4["close"][-1])
+    raw_anchor = (d_hi_cur if side == "long" else d_lo_cur) if use_m5 else float(h4["ema"][-1])
+    stop_anchor = float(raw_anchor) if np.isfinite(raw_anchor) and raw_anchor > 0 else cur_close
 
     return {
         "strategy": strategy if chosen else None,
@@ -168,6 +170,7 @@ def macro_a1_setup(windows, strategy):
         "closed_at": closed_at,
         "close": cur_close,
         "atr": atr,
+        "stop_anchor": stop_anchor,
         "breakeven_r": breakeven_r,
         "trailing_atr": brackets.trailing_atr,
         "target_r": brackets.target_r,
@@ -184,7 +187,7 @@ def macro_a1_signal_candidate(instrument, strategy, setup, market_quote, rules, 
     closed_at = setup["closed_at"]
     entry_at = closed_at + MINUTE
     expires_at = entry_at + FIXED_ENTRY_WINDOW
-    if not entry_at <= market_quote["ticker_at"] <= now or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
+    if not entry_at <= market_quote["ticker_at"] <= now + 5 * SECOND or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
         return None, "未取得入场时间窗内的新盘口"
 
     side = setup["side"]
@@ -193,12 +196,17 @@ def macro_a1_signal_candidate(instrument, strategy, setup, market_quote, rules, 
     entry = adverse_tick(market_quote[entry_side], sign, rules.tick, SLIPPAGE)
 
     stop_dist = min(profile.max_stop_pct * float(entry), max(profile.min_stop_pct * float(entry), setup["stop_atr"] * setup["atr"]))
+    target_dist = d(stop_dist) * d(setup["target_r"])
+    if sign == -1:
+        target_dist = min(target_dist, entry * d("0.70"))
     stop = adverse_tick(entry - sign * d(stop_dist), -sign, rules.tick, 0)
-    target = adverse_tick(entry + sign * d(stop_dist) * d(setup["target_r"]), sign, rules.tick, 0)
+    target = adverse_tick(entry + sign * target_dist, sign, rules.tick, 0)
     stop_fill = adverse_tick(stop, -sign, rules.tick, SLIPPAGE)
     target_fill = adverse_tick(target, -sign, rules.tick, SLIPPAGE)
     risk = sign * (entry - stop_fill) + (entry + stop_fill) * FEE_RATE
     reward = sign * (target_fill - entry) - (entry + target_fill) * FEE_RATE
+    if stop <= 0 or target <= 0 or risk <= 0 or reward <= 0:
+        return None, "计算得到的止盈止损价位无效"
     exit_at = entry_at + setup["hold_minutes"] * MINUTE
 
     candidate = {
@@ -220,7 +228,8 @@ def macro_a1_signal_candidate(instrument, strategy, setup, market_quote, rules, 
         return candidate, None
 
     account = PaperAccount({instrument: rules}, cash=CAPITAL, leverage=profile.leverage,
-                           risk=profile.risk_percent / Decimal("100"))
+                           risk=profile.risk_percent / Decimal("100"),
+                           max_notional_multiple=profile.max_notional_multiple)
     state = account.enter(instrument, candidate, market_quote | {entry_side: entry}, now)
     if state != "entered":
         return None, ENTRY_ISSUES[state]

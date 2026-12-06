@@ -98,3 +98,73 @@ def test_eth_wide_supertrend_and_sol_daily_supertrend():
     assert setup_sol["side"] == "long"
     assert DEDICATED_PROFILES[SOL_DAILY_ST30].leverage == Decimal("10")
     assert DEDICATED_PROFILES[SOL_DAILY_ST30].max_stop_pct == 0.085
+
+
+def test_dedicated_setups_include_finite_stop_anchor_compatible_with_trade_agent():
+    import json
+    import math
+    from spot_agent.perpetual_trade import TradeAgent
+
+    end = 1795500000000 // TIMEFRAMES["1d"] * TIMEFRAMES["1d"]
+    d1 = _bars("1d", 160, end, start_price=100.0, step=0.4, spread=0.5)
+    h4 = _bars("4h", 160, end, start_price=100.0, step=0.2, spread=0.6)
+    for strategy in (BTC_SQUEEZE_DON14, BTC_DAILY_DON20, ETH_WIDE_ST_DON14, SOL_DAILY_ST30):
+        setup = dedicated_setup({"4h": h4, "1d": d1}, strategy)
+        assert isinstance(setup["stop_anchor"], float)
+        assert math.isfinite(setup["stop_anchor"]) and setup["stop_anchor"] > 0
+        json.dumps(setup, allow_nan=False)
+        signal = {
+            "id": f"sig:{strategy}", "instrument": DEDICATED_PROFILES[strategy].instrument,
+            "side": "long", "published_at": end + 1000, "entry": 100.0, "stop_loss": 95.0,
+            "take_profit": 120.0, "event": {"setup": setup},
+        }
+        agent = TradeAgent(signal, None, None, None, None)
+        assert agent.anchor > 0
+
+
+def test_sol_short_caps_take_profit_positive_enforces_max_notional_and_allows_minor_skew():
+    from spot_agent.perpetual_market import InstrumentRules
+    from spot_agent.perpetual_paper import d
+
+    end = 1795500000000 // TIMEFRAMES["1d"] * TIMEFRAMES["1d"]
+    now = end + TIMEFRAMES["1m"] + 1000
+    # High ATR hits SOL_DAILY_ST30 max_stop_pct (8.5%); 8.5% * 12R = 102% > 100% without short cap
+    setup_short = {
+        "strategy": SOL_DAILY_ST30, "engine": "m4_1d_st30", "side": "short",
+        "closed_at": end, "close": 100.0, "atr": 10.0, "stop_anchor": 105.0,
+        "breakeven_r": 1.5, "trailing_atr": 2.8, "target_r": 12.0, "stop_atr": 2.5,
+        "hold_minutes": 960 * 60, "cooldown_minutes": 24 * 60,
+    }
+    b_rules = BinanceRules(Decimal("0.01"), Decimal("0.001"), Decimal("0.001"), Decimal("10"), Decimal("20"))
+    quote = {"bid": 100.0, "ask": 100.05, "last": 100.0, "mark": 100.0,
+             "bid_size": 5000.0, "ask_size": 5000.0, "ticker_at": now + 2000, "funding_at": now + 60_000}
+    cand, issue = dedicated_signal_candidate("SOL-USDT-SWAP", SOL_DAILY_ST30, setup_short, quote, b_rules, now, binance=True)
+    assert issue is None
+    assert cand["stop_loss"] > cand["entry"] > cand["take_profit"] > 0
+    assert cand["take_profit"] >= cand["entry"] * 0.29
+
+    # Excessive future ticker timestamp rejected
+    bad, bad_issue = dedicated_signal_candidate(
+        "SOL-USDT-SWAP", SOL_DAILY_ST30, setup_short, quote | {"ticker_at": now + 6000}, b_rules, now, binance=True,
+    )
+    assert bad is None and bad_issue == "未取得入场时间窗内的新盘口"
+
+    # Zero reward rejected explicitly
+    inv, inv_issue = dedicated_signal_candidate(
+        "SOL-USDT-SWAP", SOL_DAILY_ST30, setup_short | {"target_r": 0.0}, quote, b_rules, now, binance=True,
+    )
+    assert inv is None and inv_issue == "计算得到的止盈止损价位无效"
+
+    # OKX PaperAccount sizing enforces max_notional_multiple (10x on BTC_SQUEEZE_DON14 even though 15x leverage & 0.5% stop want ~15x)
+    okx_rules = InstrumentRules(*map(d, ("0.01", "1", "1", "1", "10000", "0.004", "50")))
+    setup_tight = {
+        "strategy": BTC_SQUEEZE_DON14, "engine": "m7_4h_squeeze", "side": "long",
+        "closed_at": end, "close": 100.0, "atr": 0.1, "stop_anchor": 99.5,
+        "breakeven_r": 1.5, "trailing_atr": 2.8, "target_r": 8.0, "stop_atr": 2.2,
+        "hold_minutes": 168 * 60, "cooldown_minutes": 12 * 60,
+    }
+    okx_cand, okx_issue = dedicated_signal_candidate(
+        "BTC-USDT-SWAP", BTC_SQUEEZE_DON14, setup_tight, quote, okx_rules, now, binance=False,
+    )
+    assert okx_issue is None
+    assert okx_cand["contracts"] * okx_cand["entry"] <= 1000.0 * float(DEDICATED_PROFILES[BTC_SQUEEZE_DON14].max_notional_multiple) + 1e-6

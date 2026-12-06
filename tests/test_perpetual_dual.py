@@ -99,7 +99,7 @@ def test_binance_trade_uses_risk_sizing_and_trails_stop_safely(tmp_path, monkeyp
                 assert args[0] == "ETHUSDT" and args[1] == 10 and args[3] == Decimal("3")
                 return Decimal("7.4"), Decimal("74")
             if action == "enter":
-                assert args[3] == Decimal("0.037")
+                assert args[2] == Decimal("0.037")
                 return {"orderId": 99, "status": "FILLED", "executedQty": "0.037", "updateTime": now}
             if action == "position":
                 return position
@@ -118,7 +118,8 @@ def test_binance_trade_uses_risk_sizing_and_trails_stop_safely(tmp_path, monkeyp
             return now
 
         async def quote(self, inst):
-            return {"bid": 1999.9, "ask": 2000.0, "last": 2000.0, "mark": 2000.0,
+            px = float(position["markPrice"])
+            return {"bid": px - 0.1, "ask": px, "last": px, "mark": px,
                     "ask_size": 5.0, "bid_size": 5.0, "ticker_at": now}
 
     monkeypatch.setattr("spot_agent.binance_execution.now_ms", lambda: now)
@@ -141,3 +142,32 @@ def test_binance_trade_uses_risk_sizing_and_trails_stop_safely(tmp_path, monkeyp
             assert any(n.kind == "trail_1" for n in notices)
 
     asyncio.run(scenario())
+
+
+def test_dual_candidate_allows_minor_clock_skew_and_guards_short_targets():
+    end = 1795500000000 // TIMEFRAMES["4h"] * TIMEFRAMES["4h"]
+    now = end + TIMEFRAMES["1m"] + 1000
+    rules = BinanceRules(Decimal("0.01"), Decimal("0.001"), Decimal("0.001"), Decimal("10"), Decimal("20"))
+    setup = {
+        "strategy": DUAL_STRATEGY, "engine": "s3_keltner", "side": "short",
+        "closed_at": end, "close": 100.0, "atr": 5.0, "stop_anchor": 102.0,
+        "breakeven_r": 1.5, "trailing_atr": 2.2, "target_r": 50.0, "stop_atr": 2.0,
+        "hold_minutes": 48 * 60,
+    }
+    quote = {"bid": 100.0, "ask": 100.05, "last": 100.0, "mark": 100.0,
+             "bid_size": 10.0, "ask_size": 10.0, "ticker_at": now + 2000, "funding_at": now + 60_000}
+    cand, issue = dual_signal_candidate("ETH-USDT-SWAP", setup, quote, rules, now, binance=True)
+    assert issue is None
+    assert cand["take_profit"] > 0 and cand["take_profit"] >= cand["entry"] * 0.29
+
+    # Excessive future ticker timestamp is still rejected
+    bad_cand, bad_issue = dual_signal_candidate(
+        "ETH-USDT-SWAP", setup, quote | {"ticker_at": now + 6000}, rules, now, binance=True,
+    )
+    assert bad_cand is None and bad_issue == "未取得入场时间窗内的新盘口"
+
+    # Zero/negative reward is rejected explicitly
+    invalid_cand, invalid_issue = dual_signal_candidate(
+        "ETH-USDT-SWAP", setup | {"target_r": 0.0}, quote, rules, now, binance=True,
+    )
+    assert invalid_cand is None and invalid_issue == "计算得到的止盈止损价位无效"

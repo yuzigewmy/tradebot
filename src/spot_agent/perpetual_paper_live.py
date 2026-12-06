@@ -56,7 +56,7 @@ class LivePaper:
             self.pending[at].append({"instrument": signal["instrument"], "candidate": signal, "verified_quote": signal["verified_quote"]})
 
     async def _bar(self, endpoint, inst, at):
-        rows = await self.history.candles(endpoint, inst, SECOND, at - SECOND, at, sparse=endpoint == TRADE)
+        rows = await self.history.candles(endpoint, inst, SECOND, at - SECOND, at, sparse=True)
         return rows[0] if rows else None
 
     async def settle_funding(self, at):
@@ -102,10 +102,10 @@ async def run(output, duration, profile, strategy="all"):
             monitor.start("signals", strategy)
         print(f"模拟账户已启动，账本：{output.resolve()}", flush=True)
         try:
-            async with asyncio.timeout(duration):
+            async with asyncio.timeout(duration) as limit:
                 await paper.run()
         except TimeoutError:
-            if duration is None:
+            if not limit.expired():
                 raise
         finally:
             await asyncio.gather(*(monitor.stop() for monitor in monitors))

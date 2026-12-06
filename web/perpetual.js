@@ -286,7 +286,7 @@ async function refresh(resetMode = false) {
   if (command) return;
   const data = await request();
   if (!command && data.instrument === $("#instrument").value) {
-    if (resetMode || !snapshot) {
+    if (resetMode || !snapshot || snapshot.instrument !== data.instrument) {
       syncInstrumentControls();
       $("#review-mode").value = data.mode;
       $("#strategy-select").value = data.selected_strategy;

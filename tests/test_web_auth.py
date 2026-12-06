@@ -202,3 +202,123 @@ def test_auth_rate_limit(monkeypatch, tmp_path):
         assert blocked.status_code == 429
         assert blocked.json()["error"]["code"] == "RATE_LIMITED"
     web_auth._rate_limiter.failures.clear()
+
+
+def test_member_rbac_blocks_wechat_static_admin_pages_and_perpetual_control(monkeypatch, tmp_path):
+    monkeypatch.setenv("WEB_AUTH_USER", "boss")
+    monkeypatch.setenv("WEB_AUTH_PASSWORD", "BossPass!88")
+    monkeypatch.setenv("WEB_AUTH_SECRET", "unit-test-secret-key")
+    monkeypatch.setenv("WEB_USERS_PATH", str(tmp_path / "web_users.json"))
+    web_auth._rate_limiter.failures.clear()
+    web_auth._register_limiter.failures.clear()
+
+    store = web_auth.UserStore(tmp_path / "web_users.json")
+    store.register("alice_01", "UserPass123", "小李", "", "boss")
+    store.review("alice_01", "approve")
+
+    with TestClient(app) as client:
+        login = client.post(
+            "/api/auth/login",
+            json={"username": "alice_01", "password": "UserPass123", "next": "/wechat"},
+        )
+        assert login.status_code == 200
+        assert login.json()["redirect"] == "/"
+
+        # Allowed member endpoints
+        assert client.get("/").status_code == 200
+        assert client.get("/perpetual").status_code == 200
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/perpetual/BTC-USDT-SWAP").status_code == 200
+
+        # Logged-in member visiting /login?next=/wechat redirects to "/"
+        r_login = client.get("/login?next=/wechat", follow_redirects=False)
+        assert r_login.status_code == 302
+        assert r_login.headers["location"] == "/"
+
+        # Admin-only pages & static HTML redirect member to "/"
+        for page in (
+            "/account",
+            "/account/",
+            "/wechat",
+            "/wechat/",
+            "/wechat//",
+            "/static/account.html",
+            "/static/wechat.html",
+            "/static/auto-trade.html",
+            "/static/Account.html",
+        ):
+            resp = client.get(page, follow_redirects=False)
+            assert resp.status_code == 302, f"Expected 302 for {page}, got {resp.status_code}"
+            assert resp.headers["location"] == "/"
+
+        # Admin-only APIs and live trading start/stop return 403 FORBIDDEN
+        for method, path, payload in (
+            ("GET", "/api/account", None),
+            ("GET", "/api/wechat", None),
+            ("GET", "/api/wechat/", None),
+            ("POST", "/api/wechat/binding", None),
+            ("DELETE", "/api/wechat/binding", None),
+            ("POST", "/api/perpetual/BTC-USDT-SWAP/start", {"mode": "signals", "strategy": "all"}),
+            ("POST", "/api/perpetual/BTC-USDT-SWAP/start/", {"mode": "signals", "strategy": "all"}),
+            ("POST", "/api/perpetual/BTC-USDT-SWAP/stop", {}),
+        ):
+            resp = client.request(method, path, json=payload)
+            assert resp.status_code == 403, f"Expected 403 for {method} {path}, got {resp.status_code}"
+            assert resp.json()["error"]["code"] == "FORBIDDEN"
+
+        # Admin still has full access
+        assert client.post("/api/auth/logout").status_code == 200
+        admin_login = client.post("/api/auth/login", json={"username": "boss", "password": "BossPass!88"})
+        assert admin_login.status_code == 200
+        assert client.get("/wechat").status_code == 200
+        assert client.get("/api/wechat").status_code == 200
+        assert client.get("/static/account.html").status_code == 200
+
+
+def test_member_login_does_not_reset_admin_rate_limit(monkeypatch, tmp_path):
+    monkeypatch.setenv("WEB_AUTH_USER", "admin-test")
+    monkeypatch.setenv("WEB_AUTH_PASSWORD", "SecretPass!99")
+    monkeypatch.setenv("WEB_AUTH_SECRET", "unit-test-secret-key")
+    monkeypatch.setenv("WEB_USERS_PATH", str(tmp_path / "web_users.json"))
+    web_auth._rate_limiter.failures.clear()
+
+    store = web_auth.UserStore(tmp_path / "web_users.json")
+    store.register("alice_01", "UserPass123", "小李", "", "admin-test")
+    store.review("alice_01", "approve")
+
+    with TestClient(app) as client:
+        for _ in range(web_auth.RATE_MAX_FAILURES - 1):
+            res = client.post("/api/auth/login", json={"username": "admin-test", "password": "wrong"})
+            assert res.status_code == 401
+
+        # Successful member login must NOT clear admin's failure counter
+        member_ok = client.post("/api/auth/login", json={"username": "alice_01", "password": "UserPass123"})
+        assert member_ok.status_code == 200
+
+        # One more wrong admin password hits RATE_MAX_FAILURES
+        sixth = client.post("/api/auth/login", json={"username": "admin-test", "password": "wrong"})
+        assert sixth.status_code == 401
+
+        # Admin is now rate-limited even with the correct password
+        blocked = client.post("/api/auth/login", json={"username": "admin-test", "password": "SecretPass!99"})
+        assert blocked.status_code == 429
+        assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+    web_auth._rate_limiter.failures.clear()
+
+
+def test_login_redirect_url_encodes_ampersand_and_safe_next_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("WEB_AUTH_USER", "admin-test")
+    monkeypatch.setenv("WEB_AUTH_PASSWORD", "SecretPass!99")
+    monkeypatch.setenv("WEB_AUTH_SECRET", "unit-test-secret-key")
+    monkeypatch.setenv("WEB_USERS_PATH", str(tmp_path / "web_users.json"))
+
+    assert web_auth.safe_next_path(r"/\evil.example", default="/") == "/"
+    assert web_auth.safe_next_path("/wechat", default="/", allow_account=False) == "/"
+    assert web_auth.safe_next_path("/wechat//", default="/", allow_account=False) == "/"
+    assert web_auth.safe_next_path("/static/account.html", default="/", allow_account=False) == "/"
+    assert web_auth.safe_next_path("/perpetual?a=1&b=2", default="/", allow_account=False) == "/perpetual?a=1&b=2"
+
+    with TestClient(app) as client:
+        resp = client.get("/perpetual?a=1&b=2", follow_redirects=False)
+        assert resp.status_code == 302
+        assert resp.headers["location"] == "/login?next=/perpetual?a=1%26b=2"

@@ -183,3 +183,196 @@ def test_monitor_only_queues_the_selected_strategy(mode, strategy, queued, tmp_p
     monitor.evaluate()
     assert monitor.evaluation["setup"]["strategy"] == "channel_breakout"
     assert monitor.review_requested.is_set() == queued
+
+
+def test_review_loop_ignores_interleaved_invalidation_and_continues(tmp_path):
+    journal = SignalJournal(tmp_path / "signals.jsonl")
+    seen = []
+
+    class ProbeMonitor(PerpetualMonitor):
+        async def review(self, job):
+            seen.append(job["closed_at"])
+
+    async def scenario():
+        monitor = ProbeMonitor("BTC-USDT-SWAP", None, None, journal)
+        task = asyncio.create_task(monitor.review_loop())
+        try:
+            await asyncio.sleep(0)
+            monitor.queue_review(1, [0], {"setup": {"strategy": None}}, "queued")
+            monitor.invalidate_review("discarded")
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert seen == []
+            monitor.queue_review(2, [0], {"setup": {"strategy": None}}, "queued")
+            await asyncio.sleep(0)
+            assert seen == [2]
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(scenario())
+
+
+def test_review_fixed_signal_uses_previous_signal_cooldown_minutes(tmp_path, monkeypatch):
+    from spot_agent.perpetual_dedicated import BTC_SQUEEZE_DON14, DEDICATED_POLICIES
+    from spot_agent.perpetual_market import InstrumentRules
+
+    minute = TIMEFRAMES["1m"]
+    end = 1_795_392_000_000
+    clock = end + minute
+    quote_calls = 0
+
+    async def fake_quote(*_):
+        nonlocal quote_calls
+        quote_calls += 1
+        return {"bid": 100.0, "ask": 100.1, "last": 100.05, "mark": 100.0, "bid_size": 10_000, "ask_size": 10_000,
+                "funding_rate": 0.0, "funding_at": end + 10 * minute, "ticker_at": clock, "mark_at": clock}
+
+    monkeypatch.setattr("spot_agent.perpetual_monitor.now_ms", lambda: clock)
+    monkeypatch.setattr("spot_agent.perpetual_monitor.quote", fake_quote)
+
+    async def run_case(prev_cooldown, new_cooldown, elapsed_minutes):
+        nonlocal quote_calls
+        quote_calls = 0
+        journal = SignalJournal(tmp_path / f"signals-{prev_cooldown}-{new_cooldown}.jsonl")
+        prev_id = f"BTC-USDT-SWAP:{end - elapsed_minutes * minute}:ded"
+        journal.append({
+            "id": prev_id, "instrument": "BTC-USDT-SWAP", "strategy": BTC_SQUEEZE_DON14,
+            "closed_at": end - elapsed_minutes * minute, "published_at": end - elapsed_minutes * minute + minute,
+            "expires_at": end - elapsed_minutes * minute + 3 * minute, "cooldown_minutes": prev_cooldown,
+        })
+        journal.save_outcome(prev_id, {"status": "take_profit", "at": end - minute, "price": 105.0})
+        monitor = PerpetualMonitor("BTC-USDT-SWAP", None, None, journal)
+        monitor.rules = InstrumentRules(*map(Decimal, (".1", ".01", ".01", ".01", "100000", ".004", "100")))
+        setup = {
+            "strategy": BTC_SQUEEZE_DON14, "engine": "donchian", "side": "long", "closed_at": end,
+            "atr": 1.0, "stop_atr": 1.5, "target_r": 2.5, "breakeven_r": 0.0, "trailing_atr": 0.0,
+            "hold_minutes": 120, "cooldown_minutes": new_cooldown,
+        }
+        job = {"instrument": "BTC-USDT-SWAP", "closed_at": end, "trigger_candle": [end - minute, 100, 101, 99, 100, 10], "setup": setup}
+        monitor.latest_job = job
+        monitor.review_state = {"closed_at": end, "status": "queued", "note": "", "candidate": None, "result": None}
+        await monitor.review_fixed_signal(job, DEDICATED_POLICIES[BTC_SQUEEZE_DON14])
+        return monitor.review_state, quote_calls
+
+    state_blocked, calls_blocked = asyncio.run(run_case(prev_cooldown=240, new_cooldown=30, elapsed_minutes=60))
+    assert state_blocked["status"] == "wait" and "冷却期" in state_blocked["note"] and calls_blocked == 0
+
+    state_allowed, calls_allowed = asyncio.run(run_case(prev_cooldown=30, new_cooldown=240, elapsed_minutes=60))
+    assert state_allowed["status"] == "signal" and calls_allowed == 1
+
+
+def test_binance_monitor_blocks_cross_strategy_signal_when_instrument_has_open_trade(tmp_path, monkeypatch):
+    import sqlite3
+
+    from spot_agent.binance_execution import TradeLedger
+    from spot_agent.binance_market import BinanceMarket, BinanceRules
+    from spot_agent.binance_monitor import BinanceMonitor
+    from spot_agent.binance_sdk import BinanceSettings
+    from spot_agent.perpetual_btc import BTC_POLICY, BTC_STRATEGY
+    from spot_agent.perpetual_dedicated import BTC_DAILY_DON20
+
+    minute = TIMEFRAMES["1m"]
+    end = 1_795_392_000_000
+    clock = end + minute
+    published = []
+    quote_calls = 0
+
+    class StubMarket(BinanceMarket):
+        def now(self):
+            return clock
+
+        async def quote(self, instrument):
+            nonlocal quote_calls
+            quote_calls += 1
+            return {"bid": 100.0, "ask": 100.1, "last": 100.05, "mark": 100.0, "bid_size": 10, "ask_size": 10,
+                    "ticker_at": clock, "funding_at": end + 10 * minute}
+
+    async def scenario():
+        with sqlite3.connect(tmp_path / "trades.sqlite") as conn:
+            ledger = TradeLedger(conn, "acct")
+            ledger.add({"id": "BTC:open-other-strategy", "instrument": "BTC-USDT-SWAP", "strategy": BTC_DAILY_DON20})
+            journal = SignalJournal(tmp_path / "signals.jsonl", published.append)
+            rules = BinanceRules(Decimal(".1"), Decimal(".001"), Decimal(".001"), Decimal("10"), Decimal("100"))
+            monitor = BinanceMonitor("BTC-USDT-SWAP", StubMarket(None, "demo"), None, journal, BinanceSettings("demo"), rules, ledger)
+            other_monitor = BinanceMonitor("ETH-USDT-SWAP", StubMarket(None, "demo"), None, journal, BinanceSettings("demo"), rules, ledger)
+            assert monitor.has_open_trade() is True
+            assert other_monitor.has_open_trade() is False
+            job = {"instrument": "BTC-USDT-SWAP", "closed_at": end, "trigger_candle": [end - minute, 100, 101, 99, 100, 10],
+                   "setup": {"strategy": BTC_STRATEGY, "side": "long", "closed_at": end, "atr": 1.0}}
+            monitor.latest_job = job
+            monitor.review_state = {"closed_at": end, "status": "queued", "note": "", "candidate": None, "result": None}
+            await monitor.review_fixed_signal(job, BTC_POLICY)
+            assert monitor.review_state["status"] == "wait"
+            assert monitor.review_state["note"] == "该合约已有受管持仓，暂不发布新信号"
+            assert published == [] and quote_calls == 0
+
+    asyncio.run(scenario())
+
+
+def test_clock_skew_tolerance_in_evaluate_and_fixed_signal_candidate(tmp_path, monkeypatch):
+    from spot_agent.perpetual_btc import BTC_POLICY
+    from spot_agent.perpetual_market import InstrumentRules
+    from spot_agent.perpetual_regime_terms import CLOCK_SKEW_MS, fixed_signal_candidate
+
+    end = 1_794_960_000_000
+    minute = TIMEFRAMES["1m"]
+    bars = rising_context(end)
+    bars["15m"][-1][2:6] = [101, 99, 101, 18]
+
+    for skew, expected_queued in [(-2_000, True), (-CLOCK_SKEW_MS, True), (-(CLOCK_SKEW_MS + 1), False)]:
+        monkeypatch.setattr("spot_agent.perpetual_monitor.now_ms", lambda s=skew: end + s)
+        monitor = PerpetualMonitor("BTC-USDT-SWAP", None, None, SignalJournal(tmp_path / f"skew-{skew}.jsonl"))
+        monitor.mode, monitor.selected_strategy = "signals", "channel_breakout"
+        monitor.last_evaluated = end - minute
+        monitor.bars = bars
+        monitor.evaluate()
+        assert monitor.review_requested.is_set() is expected_queued
+
+    rules = InstrumentRules(*map(Decimal, (".1", ".01", ".01", ".01", "100000", ".004", "100")))
+    setup = {"closed_at": end, "side": "long", "atr": 1.0}
+    now = end + minute
+    base_quote = {"bid": 100.0, "ask": 100.1, "last": 100.05, "mark": 100.0,
+                  "bid_size": 10_000, "ask_size": 10_000, "funding_at": now + 10 * minute}
+    candidate, issue = fixed_signal_candidate(BTC_POLICY, setup, base_quote | {"ticker_at": now + 2_000}, rules, now)
+    assert issue is None and candidate is not None
+    rejected, reason = fixed_signal_candidate(BTC_POLICY, setup, base_quote | {"ticker_at": now + CLOCK_SKEW_MS + 1}, rules, now)
+    assert rejected is None and "盘口" in reason
+
+
+def test_signal_journal_retains_per_instrument_history_and_unsettled_records(tmp_path):
+    path = tmp_path / "signals.jsonl"
+    journal = SignalJournal(path)
+    btc_open = {"id": "BTC:0", "instrument": "BTC-USDT-SWAP", "closed_at": 0, "published_at": 1000, "expires_at": 60_000}
+    journal.append(btc_open)
+
+    # 130 ETH signals must not evict BTC's record.
+    for i in range(1, 131):
+        rec = {"id": f"ETH:{i}", "instrument": "ETH-USDT-SWAP", "closed_at": i, "published_at": i + 1000, "expires_at": i + 60_000}
+        journal.append(rec)
+        journal.save_outcome(rec["id"], {"status": "take_profit", "at": i + 2000, "price": 100.0})
+
+    assert [r["id"] for r in journal.for_instrument("BTC-USDT-SWAP")] == ["BTC:0"]
+    assert len(journal.for_instrument("ETH-USDT-SWAP")) == 120
+    assert any(r["id"] == "BTC:0" for r in journal.records)
+
+    # 130 settled BTC signals must still retain the earlier unsettled BTC:0 record (also across restart).
+    for i in range(1, 131):
+        rec = {"id": f"BTC:{i}", "instrument": "BTC-USDT-SWAP", "closed_at": i, "published_at": i + 1000, "expires_at": i + 60_000}
+        journal.append(rec)
+        journal.save_outcome(rec["id"], {"status": "stop_loss", "at": i + 2000, "price": 99.0})
+
+    btc_ids = [r["id"] for r in journal.for_instrument("BTC-USDT-SWAP")]
+    assert "BTC:0" in btc_ids and len(btc_ids) == 121
+    assert btc_ids[0] == "BTC:130" and btc_ids[-1] == "BTC:0"
+
+    restored = SignalJournal(path)
+    restored_btc_ids = [r["id"] for r in restored.for_instrument("BTC-USDT-SWAP")]
+    assert restored_btc_ids == btc_ids
+    assert restored.records[0]["id"] == "BTC:0"
+
+    # Once settled, the overflowed record is released from memory.
+    restored.save_outcome("BTC:0", {"status": "take_profit", "at": 5000, "price": 105.0})
+    assert "BTC:0" not in [r["id"] for r in restored.for_instrument("BTC-USDT-SWAP")]
+    assert len(restored.for_instrument("BTC-USDT-SWAP")) == 120

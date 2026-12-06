@@ -38,6 +38,35 @@ def test_book_samples_only_use_updates_already_seen():
     assert result == {1000: [99, 101, 3, 1, 1], 2000: [100, 102, 4, 2, 1200]}
 
 
+def test_sample_books_clears_stale_window_accepts_early_snapshot_and_flushes_eof():
+    from spot_agent.perpetual_book_history import BOOK_SNAPSHOT_INTERVAL as W
+
+    def pack(packets):
+        return [gzip.compress(bytes(512) + b"".join(json.dumps(p, separators=(",", ":")).encode() + b"\n" for p in packets))]
+
+    # (a) Crossing into window 1 before a snapshot must NOT leak stale window-0 quotes (even with dropped updates).
+    stale_packets = [
+        {"action": "snapshot", "ts": "1", "bids": [["99", "3", "1"]], "asks": [["101", "1", "1"]]},
+        {"action": "update", "ts": str(W - 3000), "bids": [["100", "2", "1"]], "asks": []},
+        {"action": "update", "ts": str(W - 1000), "bids": [["95", "9", "1"]], "asks": []},
+        {"action": "update", "ts": str(W + 4000), "bids": [["102", "5", "1"]], "asks": []},
+    ]
+    assert sample_books(pack(stale_packets), [W - 2000, W + 3000]) == {W - 2000: [100, 101, 2, 1, W - 3000]}
+
+    # (b) Snapshot arriving slightly before boundary W (and pre-boundary delta after it) must serve window 1.
+    # (c) Trailing targets after the last packet are flushed at EOF if within 15s of book_time.
+    early_packets = [
+        {"action": "snapshot", "ts": "1", "bids": [["50", "1", "1"]], "asks": [["60", "1", "1"]]},
+        {"action": "snapshot", "ts": str(W - 200), "bids": [["100", "4", "1"]], "asks": [["101", "5", "1"]]},
+        {"action": "update", "ts": str(W - 100), "bids": [["100.5", "6", "1"]], "asks": []},
+        {"action": "update", "ts": str(W + 1500), "bids": [], "asks": [["101.5", "7", "1"]]},
+    ]
+    assert sample_books(pack(early_packets), [W + 1000, W + 2000, W + 20_000]) == {
+        W + 1000: [100.5, 101, 6, 5, W - 100],
+        W + 2000: [100.5, 101, 6, 5, W + 1500],
+    }
+
+
 def paper():
     spec = InstrumentRules(*map(Decimal, ("0.01", "0.1", "0.01", "0.01", "1000", "0.004", "100")))
     return PaperAccount({"SWAP": spec})

@@ -30,6 +30,17 @@ def sample_books(blocks, times, depth=1):
     pos, header_left, book_time, active_window = 0, 512, None, None
     partial = b""
     decoder = zlib.decompressobj(31)
+
+    def emit(at):
+        if active_window == at // BOOK_SNAPSHOT_INTERVAL and asks and bids and book_time is not None and 0 <= at - book_time <= 15 * SECOND:
+            ask, bid = min(asks), max(bids)
+            snapshot = [bid, ask, bids[bid], asks[ask], book_time]
+            if depth > 1:
+                bid_levels = [(price, bids[price]) for price in sorted(bids, reverse=True)[:depth]]
+                ask_levels = [(price, asks[price]) for price in sorted(asks)[:depth]]
+                snapshot.extend((bid_levels, ask_levels))
+            sampled[at] = snapshot
+
     for block in blocks:
         data = decoder.decompress(block)
         if header_left:
@@ -44,26 +55,24 @@ def sample_books(blocks, times, depth=1):
                 continue
             ts = int(match[1])
             while pos < len(times) and times[pos] < ts:
-                at = times[pos]
-                if asks and bids and book_time is not None and 0 <= at - book_time <= 15 * SECOND:
-                    ask, bid = min(asks), max(bids)
-                    snapshot = [bid, ask, bids[bid], asks[ask], book_time]
-                    if depth > 1:
-                        bid_levels = [(price, bids[price]) for price in sorted(bids, reverse=True)[:depth]]
-                        ask_levels = [(price, asks[price]) for price in sorted(asks)[:depth]]
-                        snapshot.extend((bid_levels, ask_levels))
-                    sampled[at] = snapshot
+                emit(times[pos])
                 pos += 1
             if pos == len(times):
                 return sampled
-            if ts // BOOK_SNAPSHOT_INTERVAL != times[pos] // BOOK_SNAPSHOT_INTERVAL:
-                continue
-            is_snapshot = b'"action":"snapshot"' in line
-            if is_snapshot:
+            target_window = times[pos] // BOOK_SNAPSHOT_INTERVAL
+            if active_window is not None and active_window != target_window:
                 asks.clear()
                 bids.clear()
-                active_window = ts // BOOK_SNAPSHOT_INTERVAL
-            if active_window != ts // BOOK_SNAPSHOT_INTERVAL:
+                book_time = None
+                active_window = None
+            is_snapshot = b'"action":"snapshot"' in line
+            if is_snapshot:
+                if ts // BOOK_SNAPSHOT_INTERVAL != target_window and target_window * BOOK_SNAPSHOT_INTERVAL - ts > 15 * SECOND:
+                    continue
+                asks.clear()
+                bids.clear()
+                active_window = target_window
+            elif active_window != target_window:
                 continue
             packet = json.loads(line)
             for book, key in ((asks, "asks"), (bids, "bids")):
@@ -74,6 +83,9 @@ def sample_books(blocks, times, depth=1):
                     else:
                         book.pop(price, None)
             book_time = ts
+    while pos < len(times):
+        emit(times[pos])
+        pos += 1
     return sampled
 
 

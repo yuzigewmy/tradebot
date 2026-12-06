@@ -34,7 +34,9 @@ class Market:
             if not all(np.array_equal(s[inst][:, 0], expected) for s in (self.trade, self.mark)):
                 raise MarketError(f"{inst} 成交或标记价格时段缺失")
             funding = dict(load(folder / f"{inst}-funding.json"))
-            self.funding[inst] = {t: funding[t] for t in range(start, end, 8 * 60 * MINUTE)}
+            step_8h = 8 * 60 * MINUTE
+            first_funding = (start + step_8h - 1) // step_8h * step_8h
+            self.funding[inst] = {t: funding[t] for t in range(first_funding, end, step_8h)}
 
     def time(self, i):
         return self.start + (i - 1) * MINUTE
@@ -256,10 +258,13 @@ async def replay(market, signals, *, tape=None, funding_charge=FUNDING_CHARGE, m
                     closing = market.index(exits[inst].at) if inst in exits else ceiling
                     equity_path[step-begin:closing-begin] += change
         # Exit at the first observed minute trade precedes entries in that minute.
-        for inst, event in sorted(tuple(exits.items())):
-            if event.at == market.time(step):
+        for inst, event in sorted(tuple(exits.items()), key=lambda value: (value[1].at, value[0])):
+            trigger_at = event.at if event.trigger_at is None else event.trigger_at
+            due = ((event.at == market.time(step) and event.evidence not in ("trade_1m", "mark_1m"))
+                   or (step == ceiling and trigger_at < end))
+            if due:
                 completed = account.close(inst, event.reason, event.price, event.at, event.ambiguous,
-                                          trigger_at=event.at if event.trigger_at is None else event.trigger_at, evidence=event.evidence)
+                                          trigger_at=trigger_at, evidence=event.evidence)
                 if collect:
                     diff[step-begin] += float(completed["margin"] + completed["entry_fee"] + completed["net_pnl"])
                 del exits[inst]

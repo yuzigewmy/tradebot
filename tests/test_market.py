@@ -26,3 +26,17 @@ def test_demo_uses_same_underlying_hourly_market():
     assert four[4] == members[-1][4]
     assert four[2] == max(r[2] for r in members)
     assert four[5] == pytest.approx(sum(r[5] for r in members))
+
+
+def test_demo_market_profiles_are_distinct_for_btc_eth_and_sol():
+    as_of = 1794960000000
+    btc = demo_market("BTC/USDT", as_of)
+    eth = demo_market("ETH/USDT", as_of)
+    sol = demo_market("SOL/USDT", as_of)
+    assert sol["1h"].rows == demo_market("SOL/USDT", as_of)["1h"].rows
+    assert sol["1h"].rows != eth["1h"].rows
+    assert sol["1h"].rows != btc["1h"].rows
+    assert 100 < sol["1d"].rows[0][1] < 200
+    assert 2000 < eth["1d"].rows[0][1] < 4000
+    assert 50000 < btc["1d"].rows[0][1] < 80000
+    assert sum(r[5] for r in btc["1h"].rows) < sum(r[5] for r in eth["1h"].rows) < sum(r[5] for r in sol["1h"].rows)

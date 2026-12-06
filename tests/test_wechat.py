@@ -216,3 +216,149 @@ def test_chat_does_not_publish_or_remember_partial_reply(monkeypatch):
             assert not conversation
 
     asyncio.run(scenario())
+
+
+def test_publish_notice_delivers_without_attribute_error_and_supervises_crashed_poll(tmp_path, caplog):
+    from spot_agent.wechat_bridge import Binding
+
+    sent = []
+
+    async def scenario():
+        store = BindingStore(tmp_path / "private" / "binding.json")
+        store.save(Binding(base=BASE_URL, owner="owner", token="mock-key", context="owner-context"))
+        delivered = asyncio.Event()
+
+        async def wire(request):
+            if request.url.path.endswith("/getupdates"):
+                await asyncio.Future()
+            message = json.loads(request.content)["msg"]
+            sent.append(message["item_list"][0]["text_item"]["text"])
+            delivered.set()
+            return httpx.Response(200, json={"ret": 0})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(wire)) as session:
+            bridge = WechatBridge(ILink(session), store, None, signal_message, lambda _: False)
+            bridge.publish_notice("reg:alice:1", "注册审核申请", "请审批 alice_01")
+            bridge.start()
+            try:
+                await asyncio.wait_for(delivered.wait(), 2)
+                await asyncio.sleep(0.05)
+                assert not bridge.trade_task.done()
+                assert list(bridge.conversation)[-1] == (
+                    "[系统通知：注册审核申请]",
+                    "system\n注册审核申请\n请审批 alice_01",
+                )
+            finally:
+                await bridge.close()
+
+        # Verify task supervision logs unexpected poll crash and reports offline instead of online
+        async def crash_wire(request):
+            if request.url.path.endswith("/getupdates"):
+                raise RuntimeError("unexpected poll failure")
+            return httpx.Response(200, json={"ret": 0})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(crash_wire)) as session:
+            bridge = WechatBridge(ILink(session), store, None, signal_message, lambda _: False)
+            bridge.transport = "online"
+            bridge.start()
+            bridge.transport = "online"
+            try:
+                await asyncio.sleep(0.05)
+                assert bridge.poll_task.done()
+                assert bridge.view()["connection"] == "offline"
+            finally:
+                await bridge.close()
+
+    with caplog.at_level("ERROR"):
+        asyncio.run(scenario())
+    assert sent == ["system\n注册审核申请\n请审批 alice_01"]
+    assert any("异常退出" in record.message for record in caplog.records)
+
+
+def test_reply_caches_answer_across_send_text_retry_without_replaying_answer(tmp_path):
+    from spot_agent.wechat_bridge import Binding
+    from spot_agent.wechat_ilink import Message
+
+    answer_calls = 0
+    send_attempts = []
+
+    async def fake_answer(text, conversation):
+        nonlocal answer_calls
+        answer_calls += 1
+        reply_text = f"BOSS，已处理第 {answer_calls} 次：{text}"
+        conversation.append((text, reply_text))
+        return reply_text
+
+    async def scenario():
+        store = BindingStore(tmp_path / "private" / "binding.json")
+        state = Binding(base=BASE_URL, owner="owner", token="mock-key")
+        store.save(state)
+
+        async def wire(request):
+            assert request.url.path.endswith("/sendmessage")
+            msg = json.loads(request.content)["msg"]
+            send_attempts.append((msg["client_id"], msg["item_list"][0]["text_item"]["text"]))
+            if len(send_attempts) == 1:
+                raise httpx.ConnectError("transient network failure", request=request)
+            return httpx.Response(200, json={"ret": 0})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(wire)) as session:
+            bridge = WechatBridge(ILink(session), store, fake_answer, signal_message, lambda _: False)
+            incoming = Message.model_validate({
+                "seq": 42,
+                "from_user_id": "owner",
+                "context_token": "ctx-42",
+                "message_type": 1,
+                "item_list": [{"type": 1, "text_item": {"text": "通过 alice_01"}}],
+            })
+            with pytest.raises(httpx.ConnectError):
+                await bridge.reply(state, incoming)
+            assert answer_calls == 1
+            assert incoming.delivery_id in bridge.pending_replies
+            assert incoming.delivery_id not in state.seen
+
+            # Retrying the same message resends the cached text without re-running answer()
+            await bridge.reply(state, incoming)
+            assert answer_calls == 1
+            assert len(bridge.conversation) == 1
+            assert incoming.delivery_id in state.seen
+            assert not bridge.pending_replies
+            assert send_attempts[0] == send_attempts[1]
+
+    asyncio.run(scenario())
+
+
+def test_wechat_research_handles_value_key_index_errors_without_crashing(monkeypatch):
+    monkeypatch.setenv("SPOT_LLM_BASE_URL", "https://model.example/v1")
+    monkeypatch.setenv("SPOT_LLM_API_KEY", "test-only")
+    monkeypatch.setenv("SPOT_LLM_MODEL", "test-model")
+
+    async def broken_quote():
+        raise ValueError("corrupted quote payload")
+
+    monitor = SimpleNamespace(exchange="OKX", get_quote=broken_quote)
+    assistant = WechatResearch({"BTC-USDT-SWAP": monitor}, None)
+
+    tool_result = asyncio.run(
+        assistant.execute({"name": "perpetual_quote", "arguments": json.dumps({"asset": "BTC"})})
+    )
+    assert tool_result == {"error": "本次未取得该工具的数据"}
+
+    # Missing expected keys in completed model payload should not bubble KeyError out of answer()
+    def malformed_wire(request):
+        event = {"type": "response.completed", "response": {"status": "completed"}}
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            text=f"event: response.completed\ndata: {json.dumps(event)}\n\n",
+        )
+
+    async def scenario():
+        conversation = deque(maxlen=8)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(malformed_wire)) as model:
+            research = WechatResearch({}, model)
+            reply = await research.answer("你好", conversation)
+            assert "本次模型对话未完成" in reply
+            assert not conversation
+
+    asyncio.run(scenario())

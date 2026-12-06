@@ -73,6 +73,10 @@ def client_id(kind, value):
 
 async def stop_task(task):
     if task is not None:
+        if task.done():
+            if not task.cancelled():
+                task.exception()
+            return
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
@@ -94,6 +98,16 @@ class WechatBridge:
         self.control = asyncio.Lock()
         self.last_poll = self.last_owner_message = None
         self.conversation = deque(maxlen=8)
+        self.pending_replies: dict[str, str] = {}
+
+    def _on_task_done(self, name, task):
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            log.error("微信后台任务 %s 异常退出", name, exc_info=error)
+            if task is self.poll_task:
+                self.transport = "offline"
 
     def start(self):
         if self.binding is not None and not self.binding.expired:
@@ -101,6 +115,8 @@ class WechatBridge:
             self.poll_task = asyncio.create_task(self.poll(self.binding))
             self.send_task = asyncio.create_task(self.deliver(self.binding))
             self.trade_task = asyncio.create_task(self.deliver_trades(self.binding))
+            for name, task in (("poll", self.poll_task), ("deliver", self.send_task), ("deliver_trades", self.trade_task)):
+                task.add_done_callback(lambda t, task_name=name: self._on_task_done(task_name, t))
 
     async def close(self):
         await stop_task(self.pair_task)
@@ -115,7 +131,14 @@ class WechatBridge:
 
     def view(self):
         state = self.binding
-        connection = "unbound" if state is None else "expired" if state.expired else self.transport
+        if state is None:
+            connection = "unbound"
+        elif state.expired:
+            connection = "expired"
+        elif self.poll_task is not None and self.poll_task.done():
+            connection = "offline"
+        else:
+            connection = self.transport
         return {
             "connection": connection, "pairing": self.pairing, "pair_note": self.pair_note,
             "qr_available": self.qr is not None, "has_context": bool(state and state.context and not state.expired),
@@ -157,6 +180,7 @@ class WechatBridge:
                         self.store.save(state)
                         self.binding = state
                         self.conversation.clear()
+                        self.pending_replies.clear()
                         self.last_owner_message = self.last_poll = self.delivery = None
                         self.pairing, self.pair_note = "confirmed", "已绑定，请在微信里给机器人发一条私聊"
                         self.start()
@@ -190,6 +214,7 @@ class WechatBridge:
             self.transport, self.delivery = "offline", None
             self.last_owner_message = self.last_poll = None
             self.conversation.clear()
+            self.pending_replies.clear()
 
     def expire(self, state):
         state.expired = True
@@ -228,10 +253,14 @@ class WechatBridge:
         self.last_owner_message = now_ms()
         self.store.save(state)
         self.trade_ready.set()
-        text = await self.answer(message.text, self.conversation)
+        text = self.pending_replies.get(key)
+        if text is None:
+            text = await self.answer(message.text, self.conversation)
+            self.pending_replies[key] = text
         await self.ilink.send_text(state.base, state.token, state.owner, state.context, client_id("reply", key), text)
         state.seen = [*state.seen[-127:], key]
         self.store.save(state)
+        self.pending_replies.pop(key, None)
 
     def publish(self, signal):
         if signal.get("execution_mode") in ("demo", "live"):
@@ -310,7 +339,7 @@ class WechatBridge:
                     dump(self.trade_path, self.trade_outbox)
                     self.delivery = {"at": now_ms(), "status": "sent", "instrument": notice.instrument}
                     if notice.agent_id == "system":
-                        self.conversation.append((f"[系统通知：{notice.title}]", notice.text))
+                        self.conversation.append((f"[系统通知：{notice.result}]", notice.text))
             try:
                 await asyncio.wait_for(self.trade_ready.wait(), 5)
             except TimeoutError:

@@ -14,6 +14,7 @@ MIN_STOP_PCT, MAX_STOP_PCT = 0.004, 0.024
 FIXED_COOLDOWN_MINUTES = 30
 FIXED_FUNDING_BUFFER = 2
 FIXED_ENTRY_WINDOW = 2 * MINUTE
+CLOCK_SKEW_MS = 5 * SECOND
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,7 @@ def fixed_signal_candidate(policy, setup, market_quote, rules, now, *, binance=F
     entry_at = closed_at + MINUTE
     expires_at = entry_at + FIXED_ENTRY_WINDOW
     # The outcome journal opens simulated positions on whole seconds.
-    if not entry_at <= market_quote["ticker_at"] <= now or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
+    if not entry_at <= market_quote["ticker_at"] <= now + CLOCK_SKEW_MS or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
         return None, "未取得入场时间窗内的新盘口"
     exit_at = holding_deadline(entry_at, policy.brackets.hold, 0 if binance else FIXED_FUNDING_BUFFER)
     exit_at = min(exit_at, market_quote["funding_at"] - FIXED_FUNDING_BUFFER * MINUTE)

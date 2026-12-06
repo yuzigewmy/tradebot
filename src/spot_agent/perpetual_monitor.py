@@ -25,7 +25,7 @@ from .perpetual_router import (AUTO_REGIME_POLICY, AUTO_REGIME_STRATEGY,
 from .perpetual_history import OkxHistory
 from .perpetual_market import CHANNELS, HISTORY_LIMIT, OKX_CANDLES_WS, MarketError, closed_windows, history, instrument_rules, now_ms, parse_candle, quote
 from .perpetual_outcomes import SignalOutcomes, entry_second
-from .perpetual_regime_terms import FIXED_COOLDOWN_MINUTES, FIXED_ENTRY_WINDOW, fixed_signal_candidate
+from .perpetual_regime_terms import CLOCK_SKEW_MS, FIXED_COOLDOWN_MINUTES, FIXED_ENTRY_WINDOW, fixed_signal_candidate
 from .perpetual_review import refresh_candidate, review_event, review_setup, review_timeout
 from .perpetual_strategy import PROFILES, detect_setup, detect_trend_setup, exits_touched, priced_candidate, signal_cooldown
 from .perpetual_trade import TradeAgent
@@ -40,21 +40,48 @@ class SignalJournal:
         self.path = path
         self.on_signal = on_signal
         self.follow_trades = follow_trades
-        self.records = deque(maxlen=120)
+        self._seq = 0
+        self._recent = {}
+        self._unsettled = {}
         self.outcome_path = path.with_name(f"{path.stem}-outcomes.jsonl")
         self.outcomes = {}
-        if path.exists():
-            with path.open(encoding="utf-8") as entries:
-                self.records.extend(map(json.loads, entries))
-
         if self.outcome_path.exists():
             with self.outcome_path.open(encoding="utf-8") as entries:
                 self.outcomes.update(map(json.loads, entries))
+
+        if path.exists():
+            with path.open(encoding="utf-8") as entries:
+                for record in map(json.loads, entries):
+                    self._remember(record)
+
+    def _is_unsettled(self, signal_id):
+        outcome = self.outcomes.get(signal_id)
+        return outcome is None or outcome.get("status") == "unverified"
+
+    def _remember(self, record):
+        bucket = self._recent.setdefault(record["instrument"], deque(maxlen=120))
+        self._unsettled.pop(record["id"], None)
+        if len(bucket) == bucket.maxlen:
+            evicted_seq, evicted = bucket[0]
+            if self._is_unsettled(evicted["id"]):
+                self._unsettled[evicted["id"]] = (evicted_seq, evicted)
+        bucket.append((self._seq, record))
+        self._seq += 1
+
+    @property
+    def records(self):
+        items = list(self._unsettled.values())
+        for bucket in self._recent.values():
+            items.extend(bucket)
+        items.sort(key=lambda item: item[0])
+        return [record for _, record in items]
 
     def save_outcome(self, signal_id, outcome):
         with self.outcome_path.open("a", encoding="utf-8") as target:
             target.write(json.dumps([signal_id, outcome], allow_nan=False) + "\n")
         self.outcomes[signal_id] = outcome
+        if outcome.get("status") != "unverified":
+            self._unsettled.pop(signal_id, None)
 
     def append(self, record):
         if self.follow_trades and entry_second(record) < record["expires_at"]:
@@ -63,12 +90,15 @@ class SignalJournal:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as target:
             target.write(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n")
-        self.records.append(record)
+        self._remember(record)
         if self.on_signal is not None:
             self.on_signal(record)
 
     def for_instrument(self, instrument):
-        return [record for record in reversed(self.records) if record["instrument"] == instrument]
+        items = [item for item in self._unsettled.values() if item[1]["instrument"] == instrument]
+        items.extend(self._recent.get(instrument, ()))
+        items.sort(key=lambda item: item[0], reverse=True)
+        return [record for _, record in items]
 
 
 class PerpetualMonitor:
@@ -250,7 +280,7 @@ class PerpetualMonitor:
         self.market_note = "策略已计算最新收盘 K 线"
         if self.mode == "observe":
             return
-        if not setup["strategy"] or initial or end <= self.skip_through or not 0 <= self.now() - end < MINUTE:
+        if not setup["strategy"] or initial or end <= self.skip_through or not -CLOCK_SKEW_MS <= self.now() - end < MINUTE:
             return
         if self.selected_strategy not in ("all", setup["strategy"]):
             return
@@ -277,6 +307,8 @@ class PerpetualMonitor:
             await self.review_requested.wait()
             self.review_requested.clear()
             job = self.latest_job
+            if job is None:
+                continue
             try:
                 await self.review(job)
             except (aiohttp.ClientError, httpx.HTTPError, AgentError, MarketError, TimeoutError, ValidationError) as error:
@@ -295,6 +327,9 @@ class PerpetualMonitor:
 
     def previous_outcome(self, previous):
         return self.journal.outcomes.get(previous["id"])
+
+    def has_open_trade(self):
+        return False
 
     def fixed_candidate(self, policy, setup, market_quote, published_at):
         if policy.strategy == DUAL_STRATEGY:
@@ -361,13 +396,17 @@ class PerpetualMonitor:
         await asyncio.sleep(max(0, entry_at - self.now()) / 1000)
         if self.latest_job is not job:
             return
+        if self.has_open_trade():
+            self.review_state.update(status="wait", note="该合约已有受管持仓，暂不发布新信号")
+            return
         previous = next((s for s in self.journal.for_instrument(self.instrument) if s["strategy"] == policy.strategy), None)
         if previous is not None:
             outcome = self.previous_outcome(previous)
             if outcome is None or outcome["status"] == "unverified":
                 self.review_state.update(status="wait", note="这套策略有一笔信号仍在追踪")
                 return
-            cooldown = (setup["cooldown_minutes"] if policy.strategy in (AUTO_REGIME_STRATEGY, *MACRO_STRATEGIES, *DEDICATED_STRATEGIES)
+            cooldown = (previous.get("cooldown_minutes", setup["cooldown_minutes"])
+                        if policy.strategy in (AUTO_REGIME_STRATEGY, *MACRO_STRATEGIES, *DEDICATED_STRATEGIES)
                         else DUAL_COOLDOWN_MINUTES if policy.strategy == DUAL_STRATEGY else FIXED_COOLDOWN_MINUTES)
             if end - previous["closed_at"] < cooldown * MINUTE:
                 self.review_state.update(status="wait", note="上一条信号仍在冷却期")
@@ -383,7 +422,7 @@ class PerpetualMonitor:
             candidate, reason = self.fixed_candidate(policy, setup, market_quote, published_at)
             if candidate is not None:
                 break
-            if entry_at <= market_quote["ticker_at"] <= published_at or published_at + 500 >= deadline:
+            if entry_at <= market_quote["ticker_at"] <= published_at + CLOCK_SKEW_MS or published_at + 500 >= deadline:
                 self.review_state.update(status="wait", note=reason)
                 return
             await asyncio.sleep(0.5)

@@ -35,7 +35,8 @@ from .web_auth import (
     WebAuthConfig,
     authenticated_session,
     default_user_store_path,
-    is_account_path,
+    is_admin_only_request,
+    is_api_path,
     is_public_path,
     login_redirect_url,
     router as auth_router,
@@ -98,7 +99,7 @@ async def local_origin(request: Request, call_next):
     if config.enabled and not is_public_path(request.url.path):
         session = authenticated_session(request, config)
         if session is None:
-            if request.url.path.startswith("/api/"):
+            if is_api_path(request.url.path):
                 response = JSONResponse({"error": {"code": "UNAUTHORIZED", "message": "请先登录加密研究台。"}}, status_code=401)
             else:
                 response = RedirectResponse(url=login_redirect_url(request), status_code=302)
@@ -106,9 +107,9 @@ async def local_origin(request: Request, call_next):
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["X-Frame-Options"] = "DENY"
             return response
-        if not session.is_admin and is_account_path(request.url.path):
-            if request.url.path.startswith("/api/"):
-                response = JSONResponse({"error": {"code": "FORBIDDEN", "message": "仅管理员账号可访问账户页面。"}}, status_code=403)
+        if not session.is_admin and is_admin_only_request(request.url.path, request.method):
+            if is_api_path(request.url.path):
+                response = JSONResponse({"error": {"code": "FORBIDDEN", "message": "仅管理员账号可访问该接口或管理功能。"}}, status_code=403)
             else:
                 response = RedirectResponse(url="/", status_code=302)
             response.headers["Cache-Control"] = "no-store"

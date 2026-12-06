@@ -31,7 +31,7 @@ def responses_config():
         headers["x-openai-actor-authorization"] = actor
     payload = {
         "model": os.environ["SPOT_LLM_MODEL"], "store": False,
-        "reasoning": {"effort": os.environ.get("SPOT_LLM_REASONING_EFFORT", "high")},
+        "reasoning": {"effort": os.environ.get("SPOT_LLM_REASONING_EFFORT") or "high"},
     }
     if tier := os.environ.get("SPOT_LLM_SERVICE_TIER"):
         payload["service_tier"] = tier
@@ -55,10 +55,13 @@ def _sse_completed(raw):
 
 
 def stream_response(client, url, headers, payload, timeout):
+    deadline = time.monotonic() + timeout
     with client.stream("POST", url, headers=headers, json=payload | {"stream": True}, timeout=timeout) as response:
         response.raise_for_status()
         data = []
         for line in response.iter_lines():
+            if time.monotonic() > deadline:
+                raise AgentError("模型研判达到时间上限，未生成结果。")
             if line.startswith("data:"):
                 data.append(line[5:].lstrip(" "))
             elif not line and data:
@@ -68,14 +71,23 @@ def stream_response(client, url, headers, payload, timeout):
                     break
                 if result is not False:
                     return result
+        if time.monotonic() > deadline:
+            raise AgentError("模型研判达到时间上限，未生成结果。")
+        if data:
+            result = _sse_completed("\n".join(data))
+            if result is not None and result is not False:
+                return result
     raise AgentError("模型响应在完成前中断")
 
 
 async def astream_response(client, url, headers, payload, timeout):
+    deadline = time.monotonic() + timeout
     async with client.stream("POST", url, headers=headers, json=payload | {"stream": True}, timeout=timeout) as response:
         response.raise_for_status()
         data = []
         async for line in response.aiter_lines():
+            if time.monotonic() > deadline:
+                raise TimeoutError("模型响应超过时间上限")
             if line.startswith("data:"):
                 data.append(line[5:].lstrip(" "))
             elif not line and data:
@@ -85,6 +97,12 @@ async def astream_response(client, url, headers, payload, timeout):
                     break
                 if result is not False:
                     return result
+        if time.monotonic() > deadline:
+            raise TimeoutError("模型响应超过时间上限")
+        if data:
+            result = _sse_completed("\n".join(data))
+            if result is not None and result is not False:
+                return result
     raise AgentError("模型响应在完成前中断")
 
 
@@ -132,7 +150,7 @@ def run_agent(report, question):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise AgentError("模型研判达到时间上限，未生成结果。")
-            choice = {"type": "function", "name": "get_evidence"} if turn == 0 else "auto"
+            choice = {"type": "function", "name": "get_evidence"} if turn == 0 else ("none" if turn == 3 else "auto")
             result = stream_response(client, url, headers, payload | {"input": inputs, "tool_choice": choice}, remaining)
             if result["status"] != "completed":
                 raise AgentError(f"模型未完成研判（{result['status']}）。")
@@ -141,9 +159,13 @@ def run_agent(report, question):
             if not tool_calls:
                 if not evidence_read:
                     raise AgentError("模型没有读取技术证据，结果未采用。")
+                if time.monotonic() > deadline:
+                    raise AgentError("模型研判达到时间上限，未生成结果。")
                 content = response_text(output)
                 answer = validate_answer(content, evidence_read)
                 return answer | {"model": result["model"], "service_tier": result.get("service_tier"), "tool_calls": calls, "snapshot_id": report["snapshot_id"]}
+            if choice == "none":
+                break
             inputs.extend(output)
             for call in tool_calls:
                 name = call["name"]

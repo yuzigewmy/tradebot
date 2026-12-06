@@ -65,8 +65,8 @@ class OkxHistory:
             await asyncio.sleep(2 ** attempt)
         raise MarketError(f"OKX {endpoint}: 请求次数已用尽")
 
-    async def archives(self, module, start, end, aggregation):
-        result = await self.get(ARCHIVE, module=module, instType="SWAP", instFamilyList="BTC-USDT,ETH-USDT",
+    async def archives(self, module, start, end, aggregation, inst_families="BTC-USDT,ETH-USDT,SOL-USDT"):
+        result = await self.get(ARCHIVE, module=module, instType="SWAP", instFamilyList=inst_families,
                                 dateAggrType=aggregation, begin=start, end=end - 1)
         return [file for item in result for group in item["details"] for file in group["groupDetails"]]
 

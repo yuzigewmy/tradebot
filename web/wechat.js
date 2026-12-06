@@ -4,7 +4,9 @@ const connectionNames = {
   reconnecting: "微信正在重连", expired: "微信授权已到期", offline: "微信离线",
 };
 const clock = new Intl.DateTimeFormat("zh-CN", {timeStyle: "medium", timeZone: "Asia/Shanghai"});
-let busy = false;
+let polling = false;
+let actionBusy = false;
+let actionVersion = 0;
 
 async function request(path, options) {
   const response = await fetch(`/api/wechat${path}`, {cache: "no-store", ...options});
@@ -38,31 +40,52 @@ function render(state) {
     : "暂无推送记录";
 }
 
-async function update(action) {
-  if (busy) return;
-  busy = true;
+async function poll() {
+  if (polling || actionBusy) return;
+  polling = true;
+  const version = actionVersion;
   try {
-    if (action) await action();
+    const state = await request("");
+    if (!actionBusy && version === actionVersion) {
+      render(state);
+      byId("wechat-error").hidden = true;
+    }
+  } catch (error) {
+    if (!actionBusy && version === actionVersion) {
+      byId("wechat-error").textContent = error.message;
+      byId("wechat-error").hidden = false;
+    }
+  } finally {
+    polling = false;
+  }
+}
+
+async function runAction(action) {
+  if (actionBusy) return;
+  actionBusy = true;
+  actionVersion += 1;
+  try {
+    await action();
     render(await request(""));
-    if (action) byId("wechat-error").hidden = true;
+    byId("wechat-error").hidden = true;
   } catch (error) {
     byId("wechat-error").textContent = error.message;
     byId("wechat-error").hidden = false;
   } finally {
-    busy = false;
+    actionBusy = false;
   }
 }
 
-byId("bind").addEventListener("click", () => update(() => request("/binding", {method: "POST"})));
-byId("unlink").addEventListener("click", () => update(() => request("/binding", {method: "DELETE"})));
+byId("bind").addEventListener("click", () => runAction(() => request("/binding", {method: "POST"})));
+byId("unlink").addEventListener("click", () => runAction(() => request("/binding", {method: "DELETE"})));
 byId("verify-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const input = byId("verification");
-  update(async () => {
+  runAction(async () => {
     await request("/binding/verification", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({code: input.value})});
     input.value = "";
   });
 });
 
-update();
-setInterval(update, 1800);
+poll();
+setInterval(poll, 1800);
