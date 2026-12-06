@@ -58,7 +58,10 @@ def fixed_signal_candidate(policy, setup, market_quote, rules, now, *, binance=F
     entry_at = closed_at + MINUTE
     expires_at = entry_at + FIXED_ENTRY_WINDOW
     # The outcome journal opens simulated positions on whole seconds.
-    if not entry_at <= market_quote["ticker_at"] <= now + CLOCK_SKEW_MS or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
+    if (now < entry_at
+            or not entry_at <= market_quote["ticker_at"] <= now + CLOCK_SKEW_MS
+            or market_quote["ticker_at"] >= expires_at
+            or (now + SECOND - 1) // SECOND * SECOND >= expires_at):
         return None, "未取得入场时间窗内的新盘口"
     exit_at = holding_deadline(entry_at, policy.brackets.hold, 0 if binance else FIXED_FUNDING_BUFFER)
     exit_at = min(exit_at, market_quote["funding_at"] - FIXED_FUNDING_BUFFER * MINUTE)
@@ -69,12 +72,16 @@ def fixed_signal_candidate(policy, setup, market_quote, rules, now, *, binance=F
     entry_side = "ask" if sign == 1 else "bid"
     entry = adverse_tick(market_quote[entry_side], sign, rules.tick, SLIPPAGE)
     stop, target = price_brackets(entry, sign, setup["atr"], policy.brackets)
+    if sign == -1:
+        target = max(target, entry * d("0.30"))
     stop = adverse_tick(stop, -sign, rules.tick, 0)
     target = adverse_tick(target, sign, rules.tick, 0)
     stop_fill = adverse_tick(stop, -sign, rules.tick, SLIPPAGE)
     target_fill = adverse_tick(target, -sign, rules.tick, SLIPPAGE)
     risk = sign * (entry - stop_fill) + (entry + stop_fill) * FEE_RATE
     reward = sign * (target_fill - entry) - (entry + target_fill) * FEE_RATE
+    if stop <= 0 or target <= 0 or risk <= 0 or reward <= 0:
+        return None, "计算得到的止盈止损价位无效"
     candidate = {
         "side": side, "strategy": policy.strategy, "closed_at": closed_at,
         "entry_at": entry_at, "expires_at": expires_at, "exit_at": exit_at,

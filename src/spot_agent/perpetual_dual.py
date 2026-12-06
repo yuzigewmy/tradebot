@@ -11,7 +11,7 @@ from .contracts import TIMEFRAMES
 from .perpetual_history import MINUTE, SECOND
 from .perpetual_paper import FEE_RATE, SLIPPAGE, PaperAccount, d
 from .perpetual_regime import Brackets, indicators, rolling, shift
-from .perpetual_regime_terms import CAPITAL, ENTRY_ISSUES, FIXED_ENTRY_WINDOW, LEVERAGE, MARGIN, FixedSignalPolicy, adverse_tick
+from .perpetual_regime_terms import CAPITAL, CLOCK_SKEW_MS, ENTRY_ISSUES, FIXED_ENTRY_WINDOW, LEVERAGE, MARGIN, FixedSignalPolicy, adverse_tick
 
 DUAL_STRATEGY = "dual_trend_engine"
 DUAL_VERSION = "perpetual-dual-engine/v1"
@@ -140,7 +140,10 @@ def dual_signal_candidate(instrument, setup, market_quote, rules, now, *, binanc
     closed_at = setup["closed_at"]
     entry_at = closed_at + MINUTE
     expires_at = entry_at + FIXED_ENTRY_WINDOW
-    if not entry_at <= market_quote["ticker_at"] <= now + 5 * SECOND or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
+    if (now < entry_at
+            or not entry_at <= market_quote["ticker_at"] <= now + CLOCK_SKEW_MS
+            or market_quote["ticker_at"] >= expires_at
+            or (now + SECOND - 1) // SECOND * SECOND >= expires_at):
         return None, "未取得入场时间窗内的新盘口"
 
     side = setup["side"]

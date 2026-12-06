@@ -3,12 +3,13 @@
 import asyncio
 from dataclasses import dataclass, field
 from decimal import Decimal
+import json
 import os
 from typing import Literal
 
 from binance_common.configuration import ConfigurationRestAPI
-from binance_common.errors import (BadRequestError, ClientError, Error, NetworkError, RateLimitBanError,
-                                   ServerError, TooManyRequestsError)
+from binance_common.errors import (BadRequestError, ClientError, Error, ForbiddenError, NetworkError,
+                                   NotFoundError, RateLimitBanError, ServerError, TooManyRequestsError)
 from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import DerivativesTradingUsdsFutures
 from binance_sdk_derivatives_trading_usds_futures.rest_api.models import enums
 from pydantic import TypeAdapter
@@ -77,13 +78,20 @@ class BinanceFutures:
             code = getattr(exc, "status_code", None)
             if isinstance(exc, BadRequestError) and code in missing:
                 return None
-            unknown = isinstance(exc, (ClientError, NetworkError, ServerError)) or code in (-1000, -1001, -1006, -1007)
+            unknown = (isinstance(exc, (ClientError, NetworkError, ServerError, NotFoundError))
+                       or code in (-1000, -1001, -1006, -1007))
             retry_after = None
             if isinstance(exc, (TooManyRequestsError, RateLimitBanError)):
                 retry_after = exc.retry_after or (60 if isinstance(exc, RateLimitBanError) else 10)
+            elif isinstance(exc, ForbiddenError):
+                retry_after = 10
+            elif isinstance(exc, BadRequestError) and code == -1021:
+                retry_after = 2
             # SDK network error strings may contain signed URLs.
             raise BinanceError(f"{method}：{type(exc).__name__}" + (f" {code}" if code is not None else ""),
                                code=code, unknown=unknown, retry_after=retry_after) from None
+        except (json.JSONDecodeError, ValueError):
+            raise BinanceError(f"{method}：响应内容解析失败", unknown=True) from None
 
     async def call(self, operation, *args):
         pending = asyncio.create_task(asyncio.to_thread(getattr(self, operation), *args))

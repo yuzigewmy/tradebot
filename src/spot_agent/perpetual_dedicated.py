@@ -10,10 +10,10 @@ import talib
 
 from .contracts import TIMEFRAMES
 from .perpetual_history import MINUTE, SECOND
-from .perpetual_macro import M5_BRACKETS, M5_BREAKEVEN_R, M5_COOLDOWN_MINUTES, supertrend_direction
+from .perpetual_macro import M5_BRACKETS, M5_BREAKEVEN_R, M5_COOLDOWN_MINUTES, bounded_stop_anchor, supertrend_bands
 from .perpetual_paper import FEE_RATE, SLIPPAGE, PaperAccount, d
 from .perpetual_regime import Brackets, indicators, rolling, shift
-from .perpetual_regime_terms import CAPITAL, ENTRY_ISSUES, FIXED_ENTRY_WINDOW, FixedSignalPolicy, adverse_tick
+from .perpetual_regime_terms import CAPITAL, CLOCK_SKEW_MS, ENTRY_ISSUES, FIXED_ENTRY_WINDOW, FixedSignalPolicy, adverse_tick
 
 BTC_SQUEEZE_DON14 = "btc_squeeze_don14"   # D3 BTC: 4H TTM Squeeze + 1D Donchian(14)
 BTC_DAILY_DON20 = "btc_daily_don20"       # D6 BTC: 1D Donchian(20) Turtle CTA
@@ -95,8 +95,8 @@ DEDICATED_POLICIES = {
 }
 
 
-def _stop_anchor(value, fallback):
-    return float(value) if np.isfinite(value) and value > 0 else float(fallback)
+def _stop_anchor(value, fallback, side="mixed"):
+    return bounded_stop_anchor(value, fallback, side)
 
 
 def _frame(rows, timeframe):
@@ -161,8 +161,11 @@ def dedicated_setup(windows, strategy):
         side_dir = don["d_dir"] if use_don else (sq_dir if sq_valid else don["d_dir"] or sq_dir)
         side = "long" if side_dir == 1 else "short" if side_dir == -1 else "mixed"
         brackets = M5_BRACKETS if use_don else SQ4H_BRACKETS
-        raw_anchor = (don["hi_cur"] if side == "long" else don["lo_cur"]) if use_don else float(h4["ema"][-1])
-        stop_anchor = _stop_anchor(raw_anchor, don["c_cur"] if use_don else h4_close)
+        if use_don:
+            raw_anchor = don["hi_cur"] if side == "long" else don["lo_cur"]
+        else:
+            raw_anchor = float(bb_up[-1]) if side == "long" else float(bb_lo[-1]) if side == "short" else h4_close
+        stop_anchor = _stop_anchor(raw_anchor, don["c_cur"] if use_don else h4_close, side)
         return {
             "strategy": strategy if chosen else None, "engine": chosen, "side": side,
             "timeframe": "1d" if use_don else "4h",
@@ -191,7 +194,7 @@ def dedicated_setup(windows, strategy):
         side = "long" if don["d_dir"] == 1 else "short" if don["d_dir"] == -1 else "mixed"
         chosen = "m2_1d_donchian20" if don["valid"] else None
         raw_anchor = don["hi_cur"] if side == "long" else don["lo_cur"] if side == "short" else don["c_cur"]
-        stop_anchor = _stop_anchor(raw_anchor, don["c_cur"])
+        stop_anchor = _stop_anchor(raw_anchor, don["c_cur"], side)
         return {
             "strategy": strategy if chosen else None, "engine": chosen, "side": side,
             "timeframe": "1d", "closed_at": don["d1_closed"], "close": don["c_cur"], "atr": don["d1_atr"],
@@ -212,7 +215,7 @@ def dedicated_setup(windows, strategy):
     if strategy == ETH_WIDE_ST_DON14:
         don = _eval_daily_donchian(d1, 14, h4_closed)
         d_dir = don["d_dir"]
-        st_dir = supertrend_direction(h4["high"], h4["low"], h4["close"], period=14, mult=3.8)
+        st_dir, st_lower, st_upper = supertrend_bands(h4["high"], h4["low"], h4["close"], period=14, mult=3.8)
         st_cur, st_prev = int(st_dir[-1]), int(st_dir[-2])
         st_flip = (d_dir == 1 and st_cur == 1 and st_prev != 1) or (d_dir == -1 and st_cur == -1 and st_prev != -1)
         st_valid = don["d_valid"] and st_flip and h4_atr_ok
@@ -220,8 +223,11 @@ def dedicated_setup(windows, strategy):
         use_don = chosen == "m5_1d_donchian"
         side = "long" if d_dir == 1 else "short" if d_dir == -1 else "mixed"
         brackets = M5_BRACKETS if use_don else ST14_BRACKETS
-        raw_anchor = (don["hi_cur"] if side == "long" else don["lo_cur"]) if use_don else float(h4["ema"][-1])
-        stop_anchor = _stop_anchor(raw_anchor, don["c_cur"] if use_don else h4_close)
+        if use_don:
+            raw_anchor = don["hi_cur"] if side == "long" else don["lo_cur"]
+        else:
+            raw_anchor = float(st_lower[-1]) if side == "long" else float(st_upper[-1]) if side == "short" else h4_close
+        stop_anchor = _stop_anchor(raw_anchor, don["c_cur"] if use_don else h4_close, side)
         return {
             "strategy": strategy if chosen else None, "engine": chosen, "side": side,
             "timeframe": "1d" if use_don else "4h",
@@ -250,7 +256,7 @@ def dedicated_setup(windows, strategy):
         d1_closed = int(d1["times"][-1])
         d1_atr = float(d1["atr"][-1])
         atr_ok = np.isfinite(d1_atr) and d1_atr > 0
-        st_dir = supertrend_direction(d1["high"], d1["low"], d1["close"], period=10, mult=3.0)
+        st_dir, st_lower, st_upper = supertrend_bands(d1["high"], d1["low"], d1["close"], period=10, mult=3.0)
         st_cur, st_prev = int(st_dir[-1]), int(st_dir[-2])
         on_daily_close = h4_closed == d1_closed
         flip = st_cur in (1, -1) and st_cur != st_prev
@@ -258,7 +264,8 @@ def dedicated_setup(windows, strategy):
         side = "long" if st_cur == 1 else "short" if st_cur == -1 else "mixed"
         chosen = "m4_1d_st30" if valid else None
         d1_close = float(d1["close"][-1])
-        stop_anchor = _stop_anchor(float(d1["ema"][-1]), d1_close)
+        raw_anchor = float(st_lower[-1]) if side == "long" else float(st_upper[-1]) if side == "short" else d1_close
+        stop_anchor = _stop_anchor(raw_anchor, d1_close, side)
         return {
             "strategy": strategy if chosen else None, "engine": chosen, "side": side,
             "timeframe": "1d", "closed_at": d1_closed, "close": d1_close, "atr": d1_atr,
@@ -282,7 +289,10 @@ def dedicated_signal_candidate(instrument, strategy, setup, market_quote, rules,
     closed_at = setup["closed_at"]
     entry_at = closed_at + MINUTE
     expires_at = entry_at + FIXED_ENTRY_WINDOW
-    if not entry_at <= market_quote["ticker_at"] <= now + 5 * SECOND or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
+    if (now < entry_at
+            or not entry_at <= market_quote["ticker_at"] <= now + CLOCK_SKEW_MS
+            or market_quote["ticker_at"] >= expires_at
+            or (now + SECOND - 1) // SECOND * SECOND >= expires_at):
         return None, "未取得入场时间窗内的新盘口"
 
     side = setup["side"]

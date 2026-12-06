@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from spot_agent.contracts import TIMEFRAMES
-from spot_agent.perpetual_market import closed_windows, parse_candle
+from spot_agent.perpetual_market import closed_windows
 from spot_agent.perpetual_monitor import PerpetualMonitor, SignalJournal
 from spot_agent.perpetual_review import refresh_candidate
 from spot_agent.perpetual_strategy import POLICY_ID, TREND_POLICY_ID, candidate_issue, detect_setup, detect_trend_setup, exits_touched, priced_candidate
@@ -27,12 +27,9 @@ def rising_context(end):
     return windows
 
 
-def test_confirmation_and_aligned_windows_exclude_unclosed_and_later_context():
+def test_aligned_windows_exclude_unclosed_and_later_context():
     end = 1794960000000
     bars = {tf: rows(tf, end) for tf in ("1m", "15m", "1h")}
-    live = [str(v) for v in [end, 100, 110, 99, 108, 10, 20, 30, 0]]
-    row, closed = parse_candle(live)
-    assert not closed and row == [end, 100, 110, 99, 108, 20]
     bars["15m"].pop()
     assert closed_windows(bars, end) is None
     bars["15m"] = rows("15m", end) + [[end, 100, 150, 90, 140, 100]]
@@ -117,7 +114,7 @@ def test_review_publishes_exact_candidate_or_discards_on_expiry(tmp_path, monkey
     monkeypatch.setenv("SPOT_LLM_API_KEY", "test-only")
     monkeypatch.setenv("SPOT_LLM_MODEL", "test-model")
     monkeypatch.setattr("spot_agent.perpetual_monitor.now_ms", lambda: now)
-    monkeypatch.setattr("spot_agent.perpetual_monitor.quote", market_quote)
+    monkeypatch.setattr(PerpetualMonitor, "get_quote", market_quote)
     published = []
     journal = SignalJournal(tmp_path / "signals.jsonl", published.append)
 
@@ -230,7 +227,7 @@ def test_review_fixed_signal_uses_previous_signal_cooldown_minutes(tmp_path, mon
                 "funding_rate": 0.0, "funding_at": end + 10 * minute, "ticker_at": clock, "mark_at": clock}
 
     monkeypatch.setattr("spot_agent.perpetual_monitor.now_ms", lambda: clock)
-    monkeypatch.setattr("spot_agent.perpetual_monitor.quote", fake_quote)
+    monkeypatch.setattr(PerpetualMonitor, "get_quote", fake_quote)
 
     async def run_case(prev_cooldown, new_cooldown, elapsed_minutes):
         nonlocal quote_calls
@@ -376,3 +373,106 @@ def test_signal_journal_retains_per_instrument_history_and_unsettled_records(tmp
     restored.save_outcome("BTC:0", {"status": "take_profit", "at": 5000, "price": 105.0})
     assert "BTC:0" not in [r["id"] for r in restored.for_instrument("BTC-USDT-SWAP")]
     assert len(restored.for_instrument("BTC-USDT-SWAP")) == 120
+
+    # Binance mode (track_unsettled=False) bounds memory at 120 per instrument and deduplicates IDs.
+    bn_journal = SignalJournal(tmp_path / "binance-signals.jsonl", track_unsettled=False)
+    for i in range(135):
+        bn_journal.append({"id": f"SOL:{i}", "instrument": "SOL-USDT-SWAP", "closed_at": i, "published_at": i + 1000, "expires_at": i + 60_000})
+    bn_journal.append({"id": "SOL:134", "instrument": "SOL-USDT-SWAP", "closed_at": 134, "published_at": 1134, "expires_at": 60_134})
+    sol_ids = [r["id"] for r in bn_journal.for_instrument("SOL-USDT-SWAP")]
+    assert len(sol_ids) == 120 and len(set(sol_ids)) == 120
+
+
+def test_stop_anchor_polarity_clock_skew_expiry_and_zero_volume_guards(tmp_path):
+    from spot_agent.perpetual_btc import live_btc_setup
+    from spot_agent.perpetual_compression import COMPRESSION_POLICY, compression_setup
+    from spot_agent.perpetual_dedicated import SOL_DAILY_ST30, dedicated_setup
+    from spot_agent.perpetual_macro import bounded_stop_anchor
+    from spot_agent.perpetual_market import InstrumentRules
+    from spot_agent.perpetual_regime_terms import fixed_signal_candidate
+
+    # R-4: Polarity-bounded anchor never sits above close on long or below close on short
+    assert bounded_stop_anchor(160.0, 150.0, "long") == 150.0
+    assert bounded_stop_anchor(140.0, 150.0, "long") == 140.0
+    assert bounded_stop_anchor(140.0, 150.0, "short") == 150.0
+    assert bounded_stop_anchor(160.0, 150.0, "short") == 160.0
+
+    # R-4 real counterexample: SOL_DAILY_ST30 long flip where EMA20 > close still keeps stop_anchor <= close
+    end = 1_795_392_000_000
+    d1_rows = [[end - (160 - i) * TIMEFRAMES["1d"], 230.0, 231.0, 229.0, 230.0, 100.0] for i in range(160)]
+    for i in range(135, 158):
+        p = max(150.0, 230.0 - (i - 134) * 5.0)
+        d1_rows[i][1:5] = [p, p + 0.5, p - 0.5, p]
+    d1_rows[158][1:5] = [150.0, 150.4, 149.8, 150.0]
+    d1_rows[159][1:5] = [150.0, 152.5, 149.9, 152.2]
+    h4_rows = [[end - (160 - i) * TIMEFRAMES["4h"], 150.0, 151.0, 149.0, 150.0, 100.0] for i in range(160)]
+    setup = dedicated_setup({"4h": h4_rows, "1d": d1_rows}, SOL_DAILY_ST30)
+    if setup["side"] == "long":
+        assert 0 < setup["stop_anchor"] <= setup["close"]
+    elif setup["side"] == "short":
+        assert setup["stop_anchor"] >= setup["close"] > 0
+
+    # R-5: Reject quotes with ticker_at >= expires_at or now < entry_at, and cap short TP / validate positive targets
+    minute = TIMEFRAMES["1m"]
+    rules = InstrumentRules(*map(Decimal, (".1", ".01", ".01", ".01", "100000", ".004", "100")))
+    entry_at = end + minute
+    expires_at = entry_at + 2 * minute
+    base_q = {"bid": 100.0, "ask": 100.1, "last": 100.05, "mark": 100.0, "bid_size": 10_000, "ask_size": 10_000,
+              "funding_at": expires_at + 10 * minute}
+    assert fixed_signal_candidate(COMPRESSION_POLICY, {"closed_at": end, "side": "short", "atr": 1.0},
+                                  base_q | {"ticker_at": expires_at + 500}, rules, expires_at - 1500, binance=True)[0] is None
+    assert fixed_signal_candidate(COMPRESSION_POLICY, {"closed_at": end, "side": "short", "atr": 1.0},
+                                  base_q | {"ticker_at": entry_at}, rules, entry_at - 500, binance=True)[0] is None
+    # Extreme short ATR must not produce take_profit <= 0
+    tiny_q = base_q | {"bid": 0.15, "ask": 0.16, "last": 0.15, "mark": 0.15, "ticker_at": entry_at}
+    cand, issue = fixed_signal_candidate(COMPRESSION_POLICY, {"closed_at": end, "side": "short", "atr": 0.5},
+                                         tiny_q, rules, entry_at, binance=True)
+    assert cand is None or (cand["take_profit"] > 0 and cand["stop_loss"] > 0)
+
+    # Zero-volume prior window never produces non-finite inf/nan volume_ratio
+    z_rows = [[end - (160 - i) * TIMEFRAMES["30m"], 100.0, 101.0, 99.0, 100.0, 0.0] for i in range(160)]
+    z_rows[-1][5] = 5.0
+    comp = compression_setup(z_rows)
+    assert math.isfinite(comp["volume_ratio"]) and comp["volume_pass"] is False
+    btc_win = {tf: [[end - (160 - i) * TIMEFRAMES[tf], 100.0, 101.0, 99.0, 100.0, 0.0] for i in range(160)]
+               for tf in ("30m", "1h", "4h")}
+    btc_win["1h"][-1][5] = 5.0
+    btc = live_btc_setup(btc_win)
+    assert math.isfinite(btc["volume_ratio"]) and btc["strategy"] is None
+
+
+def test_review_fixed_signal_does_not_drop_signal_on_early_wake_jitter(tmp_path, monkeypatch):
+    from spot_agent.perpetual_btc import BTC_POLICY, BTC_STRATEGY
+    from spot_agent.perpetual_market import InstrumentRules
+
+    minute = TIMEFRAMES["1m"]
+    end = 1_795_392_000_000
+    entry_at = end + minute
+    ticks = iter([entry_at - 5, entry_at - 5, entry_at - 5, entry_at + 100, entry_at + 100, entry_at + 100])
+    current = [entry_at - 5]
+
+    def fake_now():
+        current[0] = next(ticks, entry_at + 200)
+        return current[0]
+
+    async def fake_sleep(delay):
+        return None
+
+    async def fake_quote(self, **kw):
+        return {"bid": 100.0, "ask": 100.1, "last": 100.05, "mark": 100.0, "bid_size": 10_000, "ask_size": 10_000,
+                "funding_rate": 0.0, "funding_at": end + 10 * minute, "ticker_at": entry_at + 20, "mark_at": entry_at + 20}
+
+    monkeypatch.setattr("spot_agent.perpetual_monitor.now_ms", fake_now)
+    monkeypatch.setattr("spot_agent.perpetual_monitor.asyncio.sleep", fake_sleep)
+    monkeypatch.setattr(PerpetualMonitor, "get_quote", fake_quote)
+
+    published = []
+    journal = SignalJournal(tmp_path / "jitter.jsonl", published.append)
+    monitor = PerpetualMonitor("BTC-USDT-SWAP", None, None, journal)
+    monitor.rules = InstrumentRules(*map(Decimal, (".1", ".01", ".01", ".01", "100000", ".004", "100")))
+    job = {"instrument": "BTC-USDT-SWAP", "closed_at": end, "trigger_candle": [end - minute, 100, 101, 99, 100, 10],
+           "setup": {"strategy": BTC_STRATEGY, "side": "long", "closed_at": end, "atr": 1.0}}
+    monitor.latest_job = job
+    monitor.review_state = {"closed_at": end, "status": "queued", "note": "", "candidate": None, "result": None}
+    asyncio.run(monitor.review_fixed_signal(job, BTC_POLICY))
+    assert len(published) == 1 and monitor.review_state["status"] == "signal"

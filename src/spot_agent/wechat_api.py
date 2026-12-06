@@ -27,7 +27,7 @@ async def begin(request: Request):
         return await request.app.state.wechat.begin()
     except ILinkError as error:
         return error_response("WECHAT", str(error), 502)
-    except httpx.RequestError:
+    except (httpx.RequestError, httpx.InvalidURL):
         return error_response("WECHAT_NETWORK", "微信扫码接口暂时无法连接", 502)
 
 

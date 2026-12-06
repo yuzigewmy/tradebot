@@ -150,3 +150,47 @@ def test_stream_and_astream_flush_completed_event_without_trailing_blank_line():
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, text=body))) as client:
             return await astream_response(client, "https://model.example/v1/responses", {}, {}, timeout=5.0)
     assert asyncio.run(run_async()) == event["response"]
+
+
+def test_sse_truncated_eof_and_null_event_raise_agent_error_and_analyze_is_binance_only():
+    from pydantic import ValidationError
+    from spot_agent.agent import AgentError, astream_response, stream_response
+    from spot_agent.contracts import AnalyzeInput
+
+    assert AnalyzeInput().exchange == "binance"
+    with pytest.raises(ValidationError):
+        AnalyzeInput(exchange="okx")
+
+    def truncated(request):
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text='data: {"type":"response.output_text')
+
+    def null_event(request):
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text="data: null\n\n")
+
+    def midstream_bad_json(request):
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text='data: {"type":"broken\n\n')
+
+    def missing_response(request):
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text='data: {"type":"response.completed"}\n\n')
+
+    def non_dict_response(request):
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text='data: {"type":"response.completed","response":"bad"}\n\n')
+
+    with httpx.Client(transport=httpx.MockTransport(truncated)) as client:
+        with pytest.raises(AgentError, match="完成前中断"):
+            stream_response(client, "https://model.example/v1/responses", {}, {}, 5.0)
+    for handler in (null_event, midstream_bad_json, missing_response, non_dict_response):
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(AgentError):
+                stream_response(client, "https://model.example/v1/responses", {}, {}, 5.0)
+
+    async def run_async():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(truncated)) as client:
+            with pytest.raises(AgentError, match="完成前中断"):
+                await astream_response(client, "https://model.example/v1/responses", {}, {}, 5.0)
+        for handler in (midstream_bad_json, missing_response, non_dict_response):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                with pytest.raises(AgentError):
+                    await astream_response(client, "https://model.example/v1/responses", {}, {}, 5.0)
+
+    asyncio.run(run_async())

@@ -18,7 +18,7 @@ import re
 import secrets
 from tempfile import NamedTemporaryFile
 from time import monotonic, time, time_ns
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
@@ -260,9 +260,20 @@ _register_limiter = LoginRateLimiter(max_failures=REGISTER_MAX_ATTEMPTS, window_
 router = APIRouter(tags=["认证"])
 
 
+def _clean_segment(seg: str) -> str:
+    if seg in ("", ".", ".."):
+        return seg
+    base = seg.split(":", 1)[0]
+    stripped = base.rstrip(". ")
+    if not stripped:
+        return ".." if base.startswith("..") else "."
+    return stripped
+
+
 def _normalize_path(path: str) -> str:
-    clean = path.split("?", 1)[0].split("#", 1)[0]
-    norm = posixpath.normpath(clean or "/")
+    clean = unquote(path.split("?", 1)[0].split("#", 1)[0]).replace("\\", "/")
+    parts = [_clean_segment(seg) for seg in clean.split("/")]
+    norm = posixpath.normpath("/".join(parts) or "/")
     if norm.startswith("//"):
         norm = "/" + norm.lstrip("/")
     return norm
@@ -273,11 +284,18 @@ def is_api_path(path: str) -> bool:
     return clean == "/api" or clean.startswith("/api/")
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
 def safe_next_path(raw: str | None, default: str = "/account", allow_account: bool = True) -> str:
     if not raw:
         return default
     candidate = raw.strip()
-    if not candidate.startswith("/") or candidate.startswith("//") or "\\" in candidate:
+    decoded = unquote(candidate)
+    if (not candidate.startswith("/") or candidate.startswith("//") or "\\" in candidate
+            or decoded.startswith("//") or "\\" in decoded
+            or _has_control_chars(candidate) or _has_control_chars(decoded)):
         return default
     norm = _normalize_path(candidate)
     if norm.startswith("/login") or is_api_path(norm):

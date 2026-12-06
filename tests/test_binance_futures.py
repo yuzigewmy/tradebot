@@ -572,16 +572,17 @@ def test_trail_stop_checks_last_price_recovers_pending_stop_syncs_review_and_cap
 
     class Market:
         def now(self):
-            return now
+            return clock[0]
 
         async def quote(self, instrument):
             return {"bid": quote_last[0] - 0.1, "ask": quote_last[0], "last": quote_last[0],
-                    "mark": float(position["markPrice"]), "ticker_at": now}
+                    "mark": float(position["markPrice"]), "ticker_at": clock[0]}
 
         async def candles(self, instrument, tf, as_of, *, limit=10):
             return [], None
 
-    monkeypatch.setattr("spot_agent.binance_execution.now_ms", lambda: now)
+    clock = [now]
+    monkeypatch.setattr("spot_agent.binance_execution.now_ms", lambda: clock[0])
     monkeypatch.setattr("spot_agent.binance_execution.model_configured", lambda: True)
 
     async def scenario():
@@ -636,12 +637,18 @@ def test_trail_stop_checks_last_price_recovers_pending_stop_syncs_review_and_cap
             # Simulate process restart from persisted SQLite state.
             _, persisted = next(ledger.pending())
             restarted = BinanceTrade(signal, persisted, ledger, Exchange(), Market(), rules, notices.append, "demo", model=object())
+            before_grace = len(protect_calls)
+            await restarted.step()
+            assert len(protect_calls) == before_grace  # Inside 6s grace window -> waits instead of risking -4116!
+            assert restarted.state["stop_rev"] == 1 and "pending_stop" in restarted.state
+            clock[0] += 6000
             await restarted.step()
             assert restarted.state["stop_rev"] == 2
             assert restarted.state["active_stop"] == 2056.0
             assert "pending_stop" not in restarted.state
-            # Restarted BinancePositionReview receives trailed active_stop=2056.0 (L2)!
+            # Restarted BinancePositionReview keeps initial risk=40 while tracking trailed stop=2056.0 (L2 + R-3)!
             assert restarted.advice_worker is not None and restarted.advice_worker.stop == D("2056.0")
+            assert restarted.advice_worker.risk == D("40.0")
 
             # 4. Trail again: protect(stop-r3) times out (unknown=True) AFTER Binance accepted it -> commits without re-sending!
             position["markPrice"] = "2120"
@@ -716,5 +723,261 @@ def test_submit_entry_compensates_recv_window_for_positive_market_offset(tmp_pat
             worker = BinanceTrade(signal, {}, ledger, Exchange(), Market(), rules, lambda _: None, "demo")
             await worker.step()
             assert entered_windows == [expected_window]
+
+    asyncio.run(scenario())
+
+
+def test_pending_stop_4116_reconciles_without_closing_and_initial_protect_retries(tmp_path, monkeypatch):
+    import sqlite3
+
+    from spot_agent.binance_execution import BinanceTrade, TradeLedger
+
+    now = 1_795_700_000_000
+    clock = [now]
+    signal = {
+        "id": "ETH:r1-p3", "instrument": "ETH-USDT-SWAP", "trade_agent_id": "trade-r1",
+        "side": "long", "entry": 2000.0, "stop_loss": 1960.0, "take_profit": 2180.0,
+        "atr": 20.0, "breakeven_r": 1.5, "trailing_atr": 2.2,
+        "expires_at": now + 10_000, "exit_at": now + 100_000,
+        "verified_quote": {"funding_at": now + 200_000},
+    }
+    rules = BinanceRules(D("0.01"), D("0.001"), D("0.001"), D("10"), D("20"))
+    position = {"positionAmt": "0.1", "entryPrice": "2000", "markPrice": "2005", "liquidationPrice": "1820"}
+    algos, closes, protect_calls = {}, [], []
+    behavior = {"stop_first_timeout": True, "trail_4116": False}
+
+    class Exchange:
+        async def call(self, action, *args):
+            if action == "position":
+                return position
+            if action == "algo":
+                return algos.get(args[0])
+            if action == "cancel":
+                if args[0] in algos:
+                    algos[args[0]]["algoStatus"] = "CANCELED"
+                return
+            if action == "protect":
+                protect_calls.append(args)
+                leg, cid = args[3], args[4]
+                if leg == "stop" and behavior["stop_first_timeout"]:
+                    behavior["stop_first_timeout"] = False
+                    raise BinanceError("connect timeout", unknown=True)
+                if behavior["trail_4116"]:
+                    behavior["trail_4116"] = False
+                    algos[cid] = {"algoStatus": "NEW", "trigger": args[2]}
+                    raise BinanceError("duplicate clientAlgoId", code=-4116, unknown=False)
+                algos[cid] = {"algoStatus": "NEW", "trigger": args[2]}
+                return algos[cid]
+            if action == "close":
+                closes.append(args)
+                return
+            pytest.fail(f"Unexpected SDK action {action}")
+
+    class Market:
+        def now(self):
+            return clock[0]
+
+        async def quote(self, instrument):
+            return {"bid": 2070.0, "ask": 2070.1, "last": 2070.0, "mark": 2070.0, "ticker_at": clock[0]}
+
+    monkeypatch.setattr("spot_agent.binance_execution.now_ms", lambda: clock[0])
+
+    async def scenario():
+        with sqlite3.connect(tmp_path / "r1p3.sqlite") as conn:
+            ledger = TradeLedger(conn, "account")
+            ledger.add(signal)
+            order = {"orderId": 77, "status": "FILLED", "executedQty": "0.1", "updateTime": now}
+            worker = BinanceTrade(signal, {"entry_sent": now, "entry": order}, ledger, Exchange(), Market(), rules, lambda _: None, "demo")
+            # P-3: Initial protect hits unknown=True timeout before reaching Binance
+            with pytest.raises(BinanceError, match="connect timeout"):
+                await worker.step()
+            assert not closes
+            # Inside 6s grace window: waits
+            await worker.step()
+            assert not closes and not worker.state.get("protected")
+            # Past 6s grace window: retries initial protect ONCE instead of closing position!
+            clock[0] += 6500
+            await worker.step()
+            assert worker.state["protected"] is True and not closes
+
+            # R-1: Trail stop hits -4116 when order already exists on Binance -> reconciles without closing!
+            position["markPrice"] = "2070"
+            behavior["trail_4116"] = True
+            await worker.step()
+            assert worker.state["stop_rev"] == 1
+            assert "pending_stop" not in worker.state
+            assert not closes
+
+    asyncio.run(scenario())
+
+
+def test_submit_entry_retries_429_checks_bid_ask_serializes_lock_and_sdk_classifies_waf_and_json(tmp_path, monkeypatch):
+    import sqlite3
+    from binance_common.errors import BadRequestError, ForbiddenError
+
+    from spot_agent.binance_execution import BinanceTrade, TradeLedger
+    from spot_agent.binance_sdk import BinanceFutures, BinanceSettings
+
+    sdk = BinanceFutures(BinanceSettings("demo", "k", "s"))
+    monkeypatch.setattr(sdk.api, "query_order", lambda **kw: (_ for _ in ()).throw(ForbiddenError("waf")))
+    with pytest.raises(BinanceError) as waf_exc:
+        sdk.request("query_order")
+    assert waf_exc.value.retry_after == 10 and waf_exc.value.unknown is False
+
+    monkeypatch.setattr(sdk.api, "query_order", lambda **kw: (_ for _ in ()).throw(BadRequestError(status_code=-1021)))
+    with pytest.raises(BinanceError) as ts_exc:
+        sdk.request("query_order")
+    assert ts_exc.value.retry_after == 2 and ts_exc.value.unknown is False
+
+    monkeypatch.setattr(sdk.api, "query_order", lambda **kw: (_ for _ in ()).throw(ValueError("truncated")))
+    with pytest.raises(BinanceError) as json_exc:
+        sdk.request("query_order")
+    assert json_exc.value.unknown is True
+    sdk.close_session()
+
+    now = 1_795_800_000_000
+    signal = {
+        "id": "BTC:p1", "instrument": "BTC-USDT-SWAP", "trade_agent_id": "trade-p1",
+        "side": "long", "entry": 80000.0, "stop_loss": 79000.0, "take_profit": 82000.0,
+        "expires_at": now + 30_000, "exit_at": now + 90_000,
+        "verified_quote": {"funding_at": now + 120_000},
+    }
+    rules = BinanceRules(D(".1"), D(".001"), D(".001"), D("10"), D("100"))
+    enter_attempts = [0]
+    quote_state = {"bid": 79999.9, "ask": 80000.0, "last": 80000.0, "mark": 80000.0, "ticker_at": now}
+
+    class Exchange:
+        async def call(self, action, *args):
+            if action == "prepare":
+                return D("100")
+            if action == "enter":
+                enter_attempts[0] += 1
+                if enter_attempts[0] == 1:
+                    raise BinanceError("429", code=429, retry_after=5)
+                return {"orderId": 10, "status": "NEW", "executedQty": "0", "updateTime": now}
+            if action == "order":
+                return {"orderId": 10, "status": "NEW", "executedQty": "0", "updateTime": now}
+            pytest.fail(f"Unexpected action {action}")
+
+    class Market:
+        def now(self):
+            return now
+
+        async def quote(self, instrument):
+            return dict(quote_state)
+
+    async def scenario():
+        with sqlite3.connect(tmp_path / "p1.sqlite") as conn:
+            ledger = TradeLedger(conn, "account")
+            ledger.add(signal)
+            lock = asyncio.Lock()
+            worker = BinanceTrade(signal, {}, ledger, Exchange(), Market(), rules, lambda _: None, "demo", entry_lock=lock)
+            # 429 on enter clears entry_sent and raises instead of rejecting permanently
+            with pytest.raises(BinanceError) as exc:
+                await worker.step()
+            assert exc.value.retry_after == 5
+            assert "entry_sent" not in worker.state
+            assert ledger.outcome(signal["id"]) is None
+            # Next step retries enter and succeeds
+            await worker.step()
+            assert enter_attempts[0] == 2 and worker.state["entry"]["orderId"] == 10
+
+            # P-1c: Long market entry rejected when ask >= take_profit even if last is still inside
+            sig2 = signal | {"id": "BTC:p1-ask", "instrument": "ETH-USDT-SWAP"}
+            ledger.add(sig2)
+            quote_state["ask"] = 82500.0
+            worker2 = BinanceTrade(sig2, {}, ledger, Exchange(), Market(), rules, lambda _: None, "demo", entry_lock=lock)
+            assert await worker2.step() is True
+            assert ledger.outcome(sig2["id"])["status"] == "entry_unfilled"
+
+    asyncio.run(scenario())
+
+
+def test_protect_retry_429_rollback_4116_lag_and_pending_stop_sent_at_refresh(tmp_path, monkeypatch):
+    import sqlite3
+
+    from spot_agent.binance_execution import BinanceTrade, TradeLedger
+
+    now = 1_795_900_000_000
+    clock = [now]
+    signal = {
+        "id": "ETH:f234", "instrument": "ETH-USDT-SWAP", "trade_agent_id": "trade-f234",
+        "side": "long", "entry": 2000.0, "stop_loss": 1960.0, "take_profit": 2180.0,
+        "atr": 20.0, "breakeven_r": 1.5, "trailing_atr": 2.2,
+        "expires_at": now + 10_000, "exit_at": now + 100_000,
+        "verified_quote": {"funding_at": now + 200_000},
+    }
+    rules = BinanceRules(D("0.01"), D("0.001"), D("0.001"), D("10"), D("20"))
+    position = {"positionAmt": "0.1", "entryPrice": "2000", "markPrice": "2005", "liquidationPrice": "1820"}
+    algos, closes = {}, []
+    mode = ["429"]
+
+    class Exchange:
+        async def call(self, action, *args):
+            if action == "position":
+                return position
+            if action == "algo":
+                return algos.get(args[0])
+            if action == "protect":
+                leg, cid = args[3], args[4]
+                if leg == "stop":
+                    cur = mode[0]
+                    if cur == "429":
+                        mode[0] = "4116_lag"
+                        raise BinanceError("429", code=429, retry_after=10)
+                    if cur == "4116_lag":
+                        mode[0] = "ok"
+                        raise BinanceError("dup", code=-4116, unknown=False)
+                algos[cid] = {"algoStatus": "NEW"}
+                return algos[cid]
+            if action == "close":
+                closes.append(args)
+                return
+            pytest.fail(f"Unexpected action {action}")
+
+    class Market:
+        def now(self):
+            return clock[0]
+
+        async def quote(self, instrument):
+            return {"bid": 2004.9, "ask": 2005.0, "last": 2005.0, "mark": 2005.0, "ticker_at": clock[0]}
+
+    monkeypatch.setattr("spot_agent.binance_execution.now_ms", lambda: clock[0])
+
+    async def scenario():
+        with sqlite3.connect(tmp_path / "f234.sqlite") as conn:
+            ledger = TradeLedger(conn, "account")
+            ledger.add(signal)
+            order = {"orderId": 88, "status": "FILLED", "executedQty": "0.1", "updateTime": now}
+            # F-3: Initial stop unknown timeout > 6s ago; retry hits 429 -> must roll back stop_retried and NOT close!
+            state = {"entry_sent": now - 7000, "entry": order, "brackets": {"stop": now - 7000}}
+            worker = BinanceTrade(signal, state, ledger, Exchange(), Market(), rules, lambda _: None, "demo")
+            with pytest.raises(BinanceError) as exc_429:
+                await worker.step()
+            assert exc_429.value.retry_after == 10
+            assert not worker.state.get("stop_retried")
+            assert not closes
+
+            # F-2: After 10s sleep, retry hits -4116 while algo() lags (None) -> raises unknown=True, NOT close!
+            clock[0] += 10_000
+            with pytest.raises(BinanceError) as exc_4116:
+                await worker.step()
+            assert exc_4116.value.code == -4116 and exc_4116.value.unknown is True
+            assert not closes
+
+            # F-4: place_pending_stop() refreshes stale sent_at on retry so settle() respects 6s grace window!
+            stale_sent = clock[0] - 7000
+            worker.save(protected=True, pending_stop={"rev": 1, "price": 2010.0, "id": worker.stop_id(1), "sent_at": stale_sent})
+            mode[0] = "ok"
+            # Force unknown=True on retry protect while checking sent_at refresh
+            orig_call = worker.sdk.call
+            async def timeout_protect(action, *args):
+                if action == "protect":
+                    raise BinanceError("timeout", unknown=True)
+                return await orig_call(action, *args)
+            worker.sdk.call = timeout_protect
+            with pytest.raises(BinanceError, match="timeout"):
+                await worker.place_pending_stop(D("0.1"), D("2050"))
+            assert worker.state["pending_stop"]["sent_at"] == clock[0]
 
     asyncio.run(scenario())

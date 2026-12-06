@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_FLOOR
 from math import isfinite
 
+import aiohttp
+
 from .perpetual_market import HISTORY_LIMIT, MarketError, now_ms
 
 SYMBOLS = {"BTC-USDT-SWAP": "BTCUSDT", "ETH-USDT-SWAP": "ETHUSDT", "SOL-USDT-SWAP": "SOLUSDT"}
@@ -36,7 +38,10 @@ class BinanceMarket:
     async def get(self, path, **params):
         async with self.client.get(self.base_url + path, params=params) as response:
             response.raise_for_status()
-            return await response.json()
+            try:
+                return await response.json()
+            except (ValueError, aiohttp.ContentTypeError):
+                raise MarketError("币安行情返回格式异常") from None
 
     async def rules(self):
         info = await self.get("/fapi/v1/exchangeInfo")

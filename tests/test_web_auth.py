@@ -317,6 +317,22 @@ def test_login_redirect_url_encodes_ampersand_and_safe_next_path(monkeypatch, tm
     assert web_auth.safe_next_path("/wechat//", default="/", allow_account=False) == "/"
     assert web_auth.safe_next_path("/static/account.html", default="/", allow_account=False) == "/"
     assert web_auth.safe_next_path("/perpetual?a=1&b=2", default="/", allow_account=False) == "/perpetual?a=1&b=2"
+    # R-11: Control-char open redirect & percent-encoded/Windows path traversal bypasses
+    assert web_auth.safe_next_path("/\t/evil.example", default="/") == "/"
+    assert web_auth.safe_next_path("/%09/evil.example", default="/") == "/"
+    assert web_auth.safe_next_path("/%61pi/health", default="/") == "/"
+    assert web_auth.safe_next_path("/%6cogin", default="/") == "/"
+    assert web_auth.safe_next_path("/%61ccount", default="/", allow_account=False) == "/"
+    assert web_auth.is_admin_only_request(r"/static/.\account.html", "GET") is True
+    assert web_auth.is_admin_only_request("/static/.%5Caccount.html", "GET") is True
+    assert web_auth.is_admin_only_request("/static/x%5C..%5Cwechat.html", "GET") is True
+    assert web_auth.is_admin_only_request("/static/auto-trade.html.", "GET") is True
+    # F-7: Windows NTFS alternate data stream & trailing-space dot-dot traversal
+    assert web_auth.is_admin_only_request("/static/account.html::$DATA", "GET") is True
+    assert web_auth.is_admin_only_request("/static/wechat.html::$DATA", "GET") is True
+    assert web_auth.is_admin_only_request("/static/sub/.. /account.html", "GET") is True
+    assert web_auth.is_admin_only_request("/x/.. /account", "GET") is True
+    assert web_auth.safe_next_path("/static/account.html::$DATA", default="/", allow_account=False) == "/"
 
     with TestClient(app) as client:
         resp = client.get("/perpetual?a=1&b=2", follow_redirects=False)

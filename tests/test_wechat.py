@@ -336,7 +336,7 @@ def test_wechat_research_handles_value_key_index_errors_without_crashing(monkeyp
     async def broken_quote():
         raise ValueError("corrupted quote payload")
 
-    monitor = SimpleNamespace(exchange="OKX", get_quote=broken_quote)
+    monitor = SimpleNamespace(exchange="Binance", get_quote=broken_quote)
     assistant = WechatResearch({"BTC-USDT-SWAP": monitor}, None)
 
     tool_result = asyncio.run(
@@ -360,5 +360,116 @@ def test_wechat_research_handles_value_key_index_errors_without_crashing(monkeyp
             reply = await research.answer("你好", conversation)
             assert "本次模型对话未完成" in reply
             assert not conversation
+
+    asyncio.run(scenario())
+
+
+def test_wechat_does_not_cache_error_reply_falls_back_on_reg_and_reports_offline_on_push_crash(tmp_path, monkeypatch):
+    from spot_agent.perpetual_trade import TradeNotice
+    from spot_agent.wechat_bridge import Binding, MAX_TRADE_ILINK_RETRIES
+    from spot_agent.wechat_research import CHAT_ERROR_REPLY
+
+    monkeypatch.setenv("SPOT_LLM_BASE_URL", "https://model.example/v1")
+    monkeypatch.setenv("SPOT_LLM_API_KEY", "test-key")
+    monkeypatch.setenv("SPOT_LLM_MODEL", "test-model")
+
+    # R-8: compose_registration_notice falls back cleanly on output: null (TypeError) or missing output (KeyError)
+    def null_output_wire(request):
+        event = {"type": "response.completed", "response": {"status": "completed", "output": None}}
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                              text=f"data: {json.dumps(event)}\n\n")
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(null_output_wire)) as model:
+            research = WechatResearch({}, model)
+            notice = await research.compose_registration_notice({"username": "alice_01", "display_name": "Alice", "note": "hi", "created_at_beijing": "2026-12-06 19:00:00"})
+            assert "alice_01" in notice and "BOSS" in notice
+
+        # R-6: Transient CHAT_ERROR_REPLY is NOT cached in pending_replies so recovery runs real answer()
+        store = BindingStore(tmp_path / "wechat" / "binding.json")
+        store.save(Binding(base=BASE_URL, owner="owner@im.wechat", token="tok", context="ctx"))
+        answer_calls = 0
+        send_calls = 0
+
+        async def flaky_answer(text, conv):
+            nonlocal answer_calls
+            answer_calls += 1
+            return CHAT_ERROR_REPLY if answer_calls == 1 else "BOSS，审批已完成。"
+
+        async def wire(request):
+            nonlocal send_calls
+            if request.url.path.endswith("/sendmessage"):
+                send_calls += 1
+                if send_calls == 1:
+                    return httpx.Response(503)
+                return httpx.Response(200, json={"ret": 0})
+            await asyncio.Future()
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(wire)) as session:
+            bridge = WechatBridge(ILink(session), store, flaky_answer, lambda s: "", lambda s: True)
+            msg = SimpleNamespace(delivery_id="m-err-1", from_user_id="owner@im.wechat", group_id="",
+                                  message_type=1, context_token="ctx", text="通过 alice_01")
+            with pytest.raises(Exception):
+                await bridge.reply(bridge.binding, msg)
+            assert "m-err-1" not in bridge.pending_replies
+            await bridge.reply(bridge.binding, msg)
+            assert answer_calls == 2 and "m-err-1" in bridge.binding.seen
+
+            # R-8: view() reports offline when trade_task crashes or after stop_connection()
+            bridge.transport = "online"
+            async def boom():
+                raise RuntimeError("push crashed")
+            bridge.trade_task = asyncio.create_task(boom())
+            bridge.trade_task.add_done_callback(lambda t: bridge._on_task_done("deliver_trades", t))
+            await asyncio.sleep(0.02)
+            assert bridge.view()["connection"] == "offline"
+            bridge.transport = "online"
+            bridge.trade_task = None
+            await bridge.stop_connection()
+            assert bridge.view()["connection"] == "offline"
+
+        # Poison ILinkError notice cannot permanently starve subsequent trade notices
+        sent_bodies = []
+        poison_hits = [0]
+
+        async def poison_wire(request):
+            if request.url.path.endswith("/sendmessage"):
+                body = json.loads(request.content)["msg"]["item_list"][0]["text_item"]["text"]
+                if "poison" in body:
+                    poison_hits[0] += 1
+                    return httpx.Response(200, json={"ret": -99, "errmsg": "bad payload"})
+                sent_bodies.append(body)
+                return httpx.Response(200, json={"ret": 0})
+            await asyncio.Future()
+
+        store2 = BindingStore(tmp_path / "wechat2" / "binding.json")
+        store2.save(Binding(base=BASE_URL, owner="owner@im.wechat", token="tok", context="ctx"))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(poison_wire)) as session:
+            b2 = WechatBridge(ILink(session), store2, flaky_answer, lambda s: "", lambda s: True)
+            b2.publish_trade(TradeNotice("t1", "bad", "BTC-USDT-SWAP", "失败", "poison msg"))
+            b2.publish_trade(TradeNotice("t2", "closed", "ETH-USDT-SWAP", "成功", "good trade alert"))
+            b2.trade_failures["t1:bad"] = MAX_TRADE_ILINK_RETRIES - 1
+            b2.start()
+            try:
+                for _ in range(40):
+                    if sent_bodies:
+                        break
+                    await asyncio.sleep(0.05)
+                assert any("good trade alert" in item for item in sent_bodies)
+                # F-8: Poison notice is quarantined as delivered+failed so it stops hammering iLink
+                assert b2.trade_outbox["t1:bad"]["delivered"] is True
+                assert b2.trade_outbox["t1:bad"]["failed"] is True
+                assert b2.delivery["status"] == "sent"
+            finally:
+                await b2.close()
+
+        # F-10: httpx.InvalidURL falls back cleanly in compose_registration_notice & answer
+        monkeypatch.setenv("SPOT_LLM_BASE_URL", "http://[bad-url")
+        async with httpx.AsyncClient() as real_client:
+            r_bad = WechatResearch({}, real_client)
+            reg_msg = await r_bad.compose_registration_notice({"username": "bob", "display_name": "Bob", "note": "", "created_at_beijing": "2026-12-06 19:00:00"})
+            assert "bob" in reg_msg
+            chat_msg = await r_bad.answer("你好", deque(maxlen=8))
+            assert chat_msg == CHAT_ERROR_REPLY
 
     asyncio.run(scenario())

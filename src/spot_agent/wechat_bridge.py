@@ -21,10 +21,13 @@ from .perpetual_history import dump, load
 from .perpetual_market import now_ms
 from .perpetual_trade import TradeNotice
 from .wechat_ilink import BASE_URL, ILinkError, api_base, wechat_url
+from .wechat_research import CHAT_ERROR_REPLY
 
 log = logging.getLogger(__name__)
-NETWORK_ERRORS = (ILinkError, httpx.RequestError)
+NETWORK_ERRORS = (ILinkError, httpx.RequestError, httpx.InvalidURL)
 DELIVERY_ERRORS = (*NETWORK_ERRORS, TimeoutError)
+MAX_PENDING_REPLIES = 64
+MAX_TRADE_ILINK_RETRIES = 5
 
 
 class Binding(BaseModel):
@@ -78,7 +81,7 @@ async def stop_task(task):
                 task.exception()
             return
         task.cancel()
-        with suppress(asyncio.CancelledError):
+        with suppress(asyncio.CancelledError, Exception):
             await task
 
 
@@ -99,6 +102,7 @@ class WechatBridge:
         self.last_poll = self.last_owner_message = None
         self.conversation = deque(maxlen=8)
         self.pending_replies: dict[str, str] = {}
+        self.trade_failures: dict[str, int] = {}
 
     def _on_task_done(self, name, task):
         if task.cancelled():
@@ -106,7 +110,7 @@ class WechatBridge:
         error = task.exception()
         if error is not None:
             log.error("微信后台任务 %s 异常退出", name, exc_info=error)
-            if task is self.poll_task:
+            if task in (self.poll_task, self.send_task, self.trade_task):
                 self.transport = "offline"
 
     def start(self):
@@ -127,6 +131,7 @@ class WechatBridge:
         await stop_task(self.send_task)
         await stop_task(self.trade_task)
         self.poll_task = self.send_task = self.trade_task = None
+        self.transport = "offline"
         self.signals = asyncio.Queue(maxsize=8)
 
     def view(self):
@@ -135,7 +140,7 @@ class WechatBridge:
             connection = "unbound"
         elif state.expired:
             connection = "expired"
-        elif self.poll_task is not None and self.poll_task.done():
+        elif any(task is not None and task.done() for task in (self.poll_task, self.send_task, self.trade_task)):
             connection = "offline"
         else:
             connection = self.transport
@@ -181,6 +186,7 @@ class WechatBridge:
                         self.binding = state
                         self.conversation.clear()
                         self.pending_replies.clear()
+                        self.trade_failures.clear()
                         self.last_owner_message = self.last_poll = self.delivery = None
                         self.pairing, self.pair_note = "confirmed", "已绑定，请在微信里给机器人发一条私聊"
                         self.start()
@@ -215,9 +221,12 @@ class WechatBridge:
             self.last_owner_message = self.last_poll = None
             self.conversation.clear()
             self.pending_replies.clear()
+            self.trade_failures.clear()
 
     def expire(self, state):
         state.expired = True
+        self.pending_replies.clear()
+        self.trade_failures.clear()
         self.store.save(state)
 
     async def poll(self, state):
@@ -256,7 +265,10 @@ class WechatBridge:
         text = self.pending_replies.get(key)
         if text is None:
             text = await self.answer(message.text, self.conversation)
-            self.pending_replies[key] = text
+            if text != CHAT_ERROR_REPLY:
+                if len(self.pending_replies) >= MAX_PENDING_REPLIES:
+                    self.pending_replies.pop(next(iter(self.pending_replies)))
+                self.pending_replies[key] = text
         await self.ilink.send_text(state.base, state.token, state.owner, state.context, client_id("reply", key), text)
         state.seen = [*state.seen[-127:], key]
         self.store.save(state)
@@ -296,7 +308,7 @@ class WechatBridge:
     def publish_trade(self, notice):
         if notice.key in self.trade_outbox:
             return
-        owner = self.binding.owner if self.binding is not None else None
+        owner = self.binding.owner if (self.binding is not None and not self.binding.expired) else None
         self.trade_outbox[notice.key] = {"notice": asdict(notice), "owner": owner, "delivered": False}
         dump(self.trade_path, self.trade_outbox)
         self.trade_ready.set()
@@ -334,7 +346,18 @@ class WechatBridge:
                             return
                         self.delivery = {"at": now_ms(), "status": "failed", "instrument": notice.instrument}
                         log.warning("微信持仓通知 %s 待重试（%s）", notice.key, type(error).__name__)
+                        if isinstance(error, ILinkError):
+                            attempts = self.trade_failures.get(notice.key, 0) + 1
+                            self.trade_failures[notice.key] = attempts
+                            if attempts >= MAX_TRADE_ILINK_RETRIES:
+                                log.error("微信持仓通知 %s 连续协议拒绝 %d 次，已隔离放弃", notice.key, attempts)
+                                delivery["delivered"] = True
+                                delivery["failed"] = True
+                                dump(self.trade_path, self.trade_outbox)
+                                self.trade_failures.pop(notice.key, None)
+                                continue
                         break
+                    self.trade_failures.pop(notice.key, None)
                     delivery["delivered"] = True
                     dump(self.trade_path, self.trade_outbox)
                     self.delivery = {"at": now_ms(), "status": "sent", "instrument": notice.instrument}

@@ -42,13 +42,23 @@ def response_text(output):
     return "".join(part["text"] for item in output if item["type"] == "message" for part in item["content"] if part["type"] == "output_text")
 
 
-def _sse_completed(raw):
+def _sse_completed(raw, *, truncated_ok=False):
     if raw == "[DONE]":
         return None
-    event = json.loads(raw)
+    try:
+        event = json.loads(raw)
+    except json.JSONDecodeError:
+        if truncated_ok:
+            return None
+        raise AgentError("模型返回流式事件格式无效") from None
+    if not isinstance(event, dict) or "type" not in event:
+        raise AgentError("模型返回流式事件格式无效")
     kind = event["type"]
     if kind == "response.completed":
-        return event["response"]
+        response = event.get("response")
+        if not isinstance(response, dict):
+            raise AgentError("模型返回完成事件缺少有效响应")
+        return response
     if kind in ("response.failed", "response.incomplete", "error"):
         raise AgentError(f"模型未完成响应（{kind}）")
     return False
@@ -74,7 +84,7 @@ def stream_response(client, url, headers, payload, timeout):
         if time.monotonic() > deadline:
             raise AgentError("模型研判达到时间上限，未生成结果。")
         if data:
-            result = _sse_completed("\n".join(data))
+            result = _sse_completed("\n".join(data), truncated_ok=True)
             if result is not None and result is not False:
                 return result
     raise AgentError("模型响应在完成前中断")
@@ -100,7 +110,7 @@ async def astream_response(client, url, headers, payload, timeout):
         if time.monotonic() > deadline:
             raise TimeoutError("模型响应超过时间上限")
         if data:
-            result = _sse_completed("\n".join(data))
+            result = _sse_completed("\n".join(data), truncated_ok=True)
             if result is not None and result is not False:
                 return result
     raise AgentError("模型响应在完成前中断")

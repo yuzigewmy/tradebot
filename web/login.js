@@ -120,14 +120,33 @@
   wirePasswordToggle(toggleRegBtn, regPassword);
 
   function safeNextTarget(raw, canViewAccount, fallback) {
-    const candidate = (raw || "").trim();
-    if (!candidate.startsWith("/") || candidate.startsWith("//") || candidate.includes("\\")) {
+    if (typeof raw !== "string") return fallback;
+    const candidate = raw.trim();
+    if (!candidate.startsWith("/") || candidate.startsWith("//") || candidate.includes("\\") || /[\x00-\x1f\x7f]/.test(candidate)) {
       return fallback;
     }
     try {
+      const decoded = decodeURIComponent(candidate);
+      if (decoded.startsWith("//") || decoded.includes("\\") || /[\x00-\x1f\x7f]/.test(decoded)) {
+        return fallback;
+      }
+      const rawPath = candidate.split(/[?#]/, 1)[0].toLowerCase();
+      if (rawPath.includes("%2f") || rawPath.includes("%5c")) {
+        return fallback;
+      }
       const parsed = new URL(candidate, window.location.origin);
       if (parsed.origin !== window.location.origin) return fallback;
-      const cleanPath = parsed.pathname.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+      const decodedPath = decodeURIComponent(parsed.pathname).replace(/\\/g, "/");
+      const cleanedSegments = decodedPath.split("/").map((seg) => {
+        if (seg === "" || seg === "." || seg === "..") return seg;
+        const base = seg.split(":", 1)[0];
+        const stripped = base.replace(/[. ]+$/, "");
+        if (!stripped) return base.startsWith("..") ? ".." : ".";
+        return stripped;
+      });
+      const resolved = new URL(cleanedSegments.join("/") || "/", window.location.origin);
+      if (resolved.origin !== window.location.origin) return fallback;
+      const cleanPath = resolved.pathname.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
       if (cleanPath.startsWith("/login") || cleanPath === "/api" || cleanPath.startsWith("/api/")) {
         return fallback;
       }
@@ -321,7 +340,8 @@
       const payload = await res.json().catch(() => ({}));
       if (res.ok && payload.ok) {
         setButtonState("success");
-        const destination = payload.redirect || (payload.can_view_account ? "/account" : "/");
+        const fallback = payload.can_view_account ? "/account" : "/";
+        const destination = safeNextTarget(payload.redirect, Boolean(payload.can_view_account), fallback);
         setTimeout(() => {
           window.location.replace(destination);
         }, 260);
