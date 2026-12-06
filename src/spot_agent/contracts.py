@@ -29,7 +29,7 @@ class PortfolioInput(BaseModel):
 
 class AnalyzeInput(BaseModel):
     source: Literal["live", "synthetic"] = "live"
-    exchange: Literal["okx", "binance"] = "okx"
+    exchange: Literal["binance"] = "binance"
     symbol: Literal["BTC/USDT", "ETH/USDT", "SOL/USDT"] = "BTC/USDT"
     portfolio: PortfolioInput | None = None
 

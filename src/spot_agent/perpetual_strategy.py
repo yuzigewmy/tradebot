@@ -156,7 +156,8 @@ def funding_cost_rate(long, quote, now, policy=POLICY):
 
 def priced_candidate(setup, quote, tick, closed_at, now, *, profile="v1"):
     policy, policy_id, _ = PROFILES[profile]
-    if now >= closed_at + TIMEFRAMES["1m"]:
+    expires_at = closed_at + TIMEFRAMES["1m"]
+    if (now + 999) // 1000 * 1000 >= expires_at or quote["ticker_at"] >= expires_at:
         return None, "开仓窗口已过期"
     if issue := quote_issue(quote, now):
         return None, issue
@@ -201,7 +202,7 @@ def priced_candidate(setup, quote, tick, closed_at, now, *, profile="v1"):
 
 def candidate_issue(candidate, setup, quote, now, *, profile="v1"):
     policy, _, _ = PROFILES[profile]
-    if now >= candidate["expires_at"]:
+    if (now + 999) // 1000 * 1000 >= candidate["expires_at"] or quote["ticker_at"] >= candidate["expires_at"]:
         return "模型复核结束时，开仓窗口已过期"
     if issue := quote_issue(quote, now):
         return issue

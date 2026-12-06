@@ -13,11 +13,12 @@ import json
 import logging
 import os
 from pathlib import Path
+import posixpath
 import re
 import secrets
 from tempfile import NamedTemporaryFile
 from time import monotonic, time, time_ns
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
@@ -46,6 +47,11 @@ PUBLIC_PATHS = frozenset({
     "/static/login.css",
     "/static/login.js",
     "/static/styles.css",
+})
+ADMIN_STATIC_PATHS = frozenset({
+    "/static/account.html",
+    "/static/wechat.html",
+    "/static/auto-trade.html",
 })
 log = logging.getLogger(__name__)
 
@@ -254,22 +260,74 @@ _register_limiter = LoginRateLimiter(max_failures=REGISTER_MAX_ATTEMPTS, window_
 router = APIRouter(tags=["认证"])
 
 
+def _clean_segment(seg: str) -> str:
+    if seg in ("", ".", ".."):
+        return seg
+    base = seg.split(":", 1)[0]
+    stripped = base.rstrip(". ")
+    if not stripped:
+        return ".." if base.startswith("..") else "."
+    return stripped
+
+
+def _normalize_path(path: str) -> str:
+    clean = unquote(path.split("?", 1)[0].split("#", 1)[0]).replace("\\", "/")
+    parts = [_clean_segment(seg) for seg in clean.split("/")]
+    norm = posixpath.normpath("/".join(parts) or "/")
+    if norm.startswith("//"):
+        norm = "/" + norm.lstrip("/")
+    return norm
+
+
+def is_api_path(path: str) -> bool:
+    clean = _normalize_path(path)
+    return clean == "/api" or clean.startswith("/api/")
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
 def safe_next_path(raw: str | None, default: str = "/account", allow_account: bool = True) -> str:
     if not raw:
         return default
     candidate = raw.strip()
-    if not candidate.startswith("/") or candidate.startswith("//") or "\\" in candidate:
+    decoded = unquote(candidate)
+    if (not candidate.startswith("/") or candidate.startswith("//") or "\\" in candidate
+            or decoded.startswith("//") or "\\" in decoded
+            or _has_control_chars(candidate) or _has_control_chars(decoded)):
         return default
-    if candidate.startswith("/login") or candidate.startswith("/api/"):
+    norm = _normalize_path(candidate)
+    if norm.startswith("/login") or is_api_path(norm):
         return default
-    if not allow_account and is_account_path(candidate):
+    if not allow_account and is_admin_only_path(norm):
         return default
     return candidate
 
 
 def is_account_path(path: str) -> bool:
-    clean = path.split("?", 1)[0]
+    clean = _normalize_path(path)
     return clean == "/account" or clean.startswith("/account/") or clean == "/api/account" or clean.startswith("/api/account/")
+
+
+def is_admin_only_path(path: str) -> bool:
+    clean = _normalize_path(path)
+    if is_account_path(clean):
+        return True
+    if clean == "/wechat" or clean.startswith("/wechat/") or clean == "/api/wechat" or clean.startswith("/api/wechat/"):
+        return True
+    return clean.lower() in ADMIN_STATIC_PATHS
+
+
+def is_admin_only_request(path: str, method: str = "GET") -> bool:
+    clean = _normalize_path(path)
+    if is_admin_only_path(clean):
+        return True
+    if method.upper() not in ("GET", "HEAD") and clean.startswith("/api/perpetual/"):
+        parts = clean.split("/")
+        if len(parts) == 5 and parts[4] in ("start", "stop"):
+            return True
+    return False
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -343,7 +401,7 @@ def login_redirect_url(request: Request) -> str:
     safe = safe_next_path(target, default="")
     if not safe or safe == "/":
         return "/login"
-    return f"/login?next={quote(safe, safe='/?=&')}"
+    return f"/login?next={quote(safe, safe='/?=')}"
 
 
 async def _notify_registration(app, record: dict) -> None:
@@ -447,7 +505,9 @@ def auth_login(request: Request, body: LoginInput):
         return JSONResponse({"ok": True, "user": None, "role": "admin", "redirect": safe_next_path(body.next)})
 
     client_key = request.client.host if request.client else "unknown"
-    retry_after = _rate_limiter.retry_after(client_key)
+    submitted_user = body.username.strip()
+    rate_key = f"{client_key}:{submitted_user.lower()}"
+    retry_after = _rate_limiter.retry_after(rate_key)
     if retry_after > 0:
         return JSONResponse(
             {
@@ -461,7 +521,6 @@ def auth_login(request: Request, body: LoginInput):
             headers={"Retry-After": str(retry_after), "Cache-Control": "no-store"},
         )
 
-    submitted_user = body.username.strip()
     role: str | None = None
     canonical_user: str | None = None
 
@@ -487,14 +546,14 @@ def auth_login(request: Request, body: LoginInput):
             canonical_user = record["username"]
 
     if role is None or canonical_user is None:
-        _rate_limiter.record_failure(client_key)
+        _rate_limiter.record_failure(rate_key)
         return JSONResponse(
             {"error": {"code": "INVALID_CREDENTIALS", "message": "账号或密码不正确，请核对后重试。"}},
             status_code=401,
             headers={"Cache-Control": "no-store"},
         )
 
-    _rate_limiter.clear(client_key)
+    _rate_limiter.clear(rate_key)
     is_admin = role == "admin"
     ttl = SESSION_TTL_SECONDS if body.remember else TEMP_SESSION_TTL_SECONDS
     token = create_session_token(config, canonical_user, ttl, role=role)

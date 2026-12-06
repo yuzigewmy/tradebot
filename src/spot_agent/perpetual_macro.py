@@ -12,7 +12,7 @@ from .contracts import TIMEFRAMES
 from .perpetual_history import MINUTE, SECOND
 from .perpetual_paper import FEE_RATE, SLIPPAGE, PaperAccount, d
 from .perpetual_regime import Brackets, indicators, rolling, shift
-from .perpetual_regime_terms import CAPITAL, ENTRY_ISSUES, FIXED_ENTRY_WINDOW, FixedSignalPolicy, adverse_tick
+from .perpetual_regime_terms import CAPITAL, CLOCK_SKEW_MS, ENTRY_ISSUES, FIXED_ENTRY_WINDOW, FixedSignalPolicy, adverse_tick
 
 MACRO_A1_AGGRESSIVE = "macro_a1_aggressive"
 MACRO_A1_STEADY = "macro_a1_steady"
@@ -75,7 +75,7 @@ def _frame(rows, timeframe):
     return indicators(bars)
 
 
-def supertrend_direction(high, low, close, period=10, mult=3.0):
+def supertrend_bands(high, low, close, period=10, mult=3.0):
     atr = talib.ATR(high, low, close, period)
     hl2 = (high + low) / 2.0
     upper = hl2 + mult * atr
@@ -94,7 +94,22 @@ def supertrend_direction(high, low, close, period=10, mult=3.0):
             direction[i] = 1 if close[i] > upper[i] else -1
         else:
             direction[i] = 1 if close[i] > upper[i] else -1
-    return direction
+    return direction, lower, upper
+
+
+def supertrend_direction(high, low, close, period=10, mult=3.0):
+    return supertrend_bands(high, low, close, period, mult)[0]
+
+
+def bounded_stop_anchor(value, fallback, side):
+    if not np.isfinite(value) or value <= 0:
+        return float(fallback)
+    val, fb = float(value), float(fallback)
+    if side == "long":
+        return min(val, fb)
+    if side == "short":
+        return max(val, fb)
+    return val
 
 
 def macro_a1_setup(windows, strategy):
@@ -109,7 +124,7 @@ def macro_a1_setup(windows, strategy):
     d_dir = (1 if float(d1["close"][d_idx]) > float(d1["slow"][d_idx]) else -1) if d_valid else 0
 
     # M3: 4H Supertrend(10, 3.0) flip aligned with 1D close vs EMA50
-    st_dir = supertrend_direction(h4["high"], h4["low"], h4["close"], period=10, mult=3.0)
+    st_dir, st_lower, st_upper = supertrend_bands(h4["high"], h4["low"], h4["close"], period=10, mult=3.0)
     st_cur, st_prev = int(st_dir[-1]), int(st_dir[-2])
     h4_atr = float(h4["atr"][-1])
     h4_atr_ok = np.isfinite(h4_atr) and h4_atr > 0
@@ -159,6 +174,11 @@ def macro_a1_setup(windows, strategy):
     closed_at = d1_closed if use_m5 else h4_closed
     atr = d1_atr if use_m5 else h4_atr
     cur_close = d_close_cur if use_m5 else float(h4["close"][-1])
+    if use_m5:
+        raw_anchor = d_hi_cur if side == "long" else d_lo_cur
+    else:
+        raw_anchor = float(st_lower[-1]) if side == "long" else float(st_upper[-1]) if side == "short" else cur_close
+    stop_anchor = bounded_stop_anchor(raw_anchor, cur_close, side)
 
     return {
         "strategy": strategy if chosen else None,
@@ -168,6 +188,7 @@ def macro_a1_setup(windows, strategy):
         "closed_at": closed_at,
         "close": cur_close,
         "atr": atr,
+        "stop_anchor": stop_anchor,
         "breakeven_r": breakeven_r,
         "trailing_atr": brackets.trailing_atr,
         "target_r": brackets.target_r,
@@ -184,7 +205,10 @@ def macro_a1_signal_candidate(instrument, strategy, setup, market_quote, rules, 
     closed_at = setup["closed_at"]
     entry_at = closed_at + MINUTE
     expires_at = entry_at + FIXED_ENTRY_WINDOW
-    if not entry_at <= market_quote["ticker_at"] <= now or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
+    if (now < entry_at
+            or not entry_at <= market_quote["ticker_at"] <= now + CLOCK_SKEW_MS
+            or market_quote["ticker_at"] >= expires_at
+            or (now + SECOND - 1) // SECOND * SECOND >= expires_at):
         return None, "未取得入场时间窗内的新盘口"
 
     side = setup["side"]
@@ -193,12 +217,17 @@ def macro_a1_signal_candidate(instrument, strategy, setup, market_quote, rules, 
     entry = adverse_tick(market_quote[entry_side], sign, rules.tick, SLIPPAGE)
 
     stop_dist = min(profile.max_stop_pct * float(entry), max(profile.min_stop_pct * float(entry), setup["stop_atr"] * setup["atr"]))
+    target_dist = d(stop_dist) * d(setup["target_r"])
+    if sign == -1:
+        target_dist = min(target_dist, entry * d("0.70"))
     stop = adverse_tick(entry - sign * d(stop_dist), -sign, rules.tick, 0)
-    target = adverse_tick(entry + sign * d(stop_dist) * d(setup["target_r"]), sign, rules.tick, 0)
+    target = adverse_tick(entry + sign * target_dist, sign, rules.tick, 0)
     stop_fill = adverse_tick(stop, -sign, rules.tick, SLIPPAGE)
     target_fill = adverse_tick(target, -sign, rules.tick, SLIPPAGE)
     risk = sign * (entry - stop_fill) + (entry + stop_fill) * FEE_RATE
     reward = sign * (target_fill - entry) - (entry + target_fill) * FEE_RATE
+    if stop <= 0 or target <= 0 or risk <= 0 or reward <= 0:
+        return None, "计算得到的止盈止损价位无效"
     exit_at = entry_at + setup["hold_minutes"] * MINUTE
 
     candidate = {
@@ -220,7 +249,8 @@ def macro_a1_signal_candidate(instrument, strategy, setup, market_quote, rules, 
         return candidate, None
 
     account = PaperAccount({instrument: rules}, cash=CAPITAL, leverage=profile.leverage,
-                           risk=profile.risk_percent / Decimal("100"))
+                           risk=profile.risk_percent / Decimal("100"),
+                           max_notional_multiple=profile.max_notional_multiple)
     state = account.enter(instrument, candidate, market_quote | {entry_side: entry}, now)
     if state != "entered":
         return None, ENTRY_ISSUES[state]

@@ -136,26 +136,54 @@ function renderTimeframe() {
     row.append(element("td", "", evidence.title), description, element("td", "", "[" + evidence.id + "]"));
     return row;
   }));
-  const colors = {ink: chartColor("--ink"), muted: chartColor("--muted"), line: chartColor("--line"), primary: chartColor("--primary"), positive: chartColor("--positive"), negative: chartColor("--negative")};
+  const colors = {
+    bg: chartColor("--well"),
+    ink: chartColor("--ink"),
+    muted: chartColor("--muted"),
+    line: chartColor("--line"),
+    primary: chartColor("--primary"),
+    info: chartColor("--info"),
+    positive: chartColor("--positive"),
+    negative: chartColor("--negative"),
+  };
   const x = rows.map((r) => new Date(r[0]).toISOString());
   const traces = [
-    {type: "candlestick", name: "OHLC", x, open: rows.map((r) => r[1]), high: rows.map((r) => r[2]), low: rows.map((r) => r[3]), close: rows.map((r) => r[4]), increasing: {line: {color: colors.positive}, fillcolor: colors.positive}, decreasing: {line: {color: colors.negative}, fillcolor: colors.negative}},
-    {type: "bar", name: "成交量", x, y: rows.map((r) => r[5]), yaxis: "y2", marker: {color: rows.map((r) => r[4] >= r[1] ? colors.positive : colors.negative), opacity: 0.3}, hoverinfo: "skip"},
+    {type: "candlestick", name: "OHLC", x, open: rows.map((r) => r[1]), high: rows.map((r) => r[2]), low: rows.map((r) => r[3]), close: rows.map((r) => r[4]), increasing: {line: {color: colors.positive, width: 1.1}, fillcolor: colors.positive}, decreasing: {line: {color: colors.negative, width: 1.1}, fillcolor: colors.negative}},
+    {type: "bar", name: "成交量", x, y: rows.map((r) => r[5]), yaxis: "y2", marker: {color: rows.map((r) => r[4] >= r[1] ? colors.positive : colors.negative), opacity: 0.28}, hoverinfo: "skip"},
   ];
-  for (const [name, color] of [["ema20", colors.primary], ["ema50", "rgb(77,112,159)"], ["ema200", colors.muted]]) {
-    traces.push({type: "scatter", mode: "lines", name: name.toUpperCase(), x, y: series[name], line: {color, width: 1.2}});
+  for (const [name, color] of [["ema20", colors.primary], ["ema50", colors.info], ["ema200", colors.muted]]) {
+    traces.push({type: "scatter", mode: "lines", name: name.toUpperCase(), x, y: series[name], line: {color, width: 1.3}});
   }
   const shapes = [];
   for (const [kind, zone] of Object.entries(analysis.zones)) {
     if (zone === null) continue;
-    shapes.push({type: "rect", xref: "paper", x0: 0, x1: 1, y0: zone.low, y1: zone.high, fillcolor: kind === "support" ? colors.positive : colors.negative, opacity: 0.07, line: {width: 0}, layer: "below"});
+    shapes.push({type: "rect", xref: "paper", x0: 0, x1: 1, y0: zone.low, y1: zone.high, fillcolor: kind === "support" ? colors.positive : colors.negative, opacity: 0.09, line: {width: 0}, layer: "below"});
   }
-  const base = {paper_bgcolor: "white", plot_bgcolor: "white", font: {family: '"Segoe UI", "Microsoft YaHei", sans-serif', size: 10, color: colors.muted}, margin: {l: 6, r: 65, t: 16, b: 28}, showlegend: true, legend: {orientation: "h", x: 0, y: 1.08, font: {size: 9}}, dragmode: "pan", xaxis: {type: "date", rangeslider: {visible: false}, showgrid: false, zeroline: false}, yaxis: {side: "right", gridcolor: colors.line, zeroline: false, tickformat: ",.0f", domain: [0.24, 1]}, yaxis2: {domain: [0, 0.16], side: "right", showgrid: false, zeroline: false, tickformat: "~s"}, shapes, uirevision: report.snapshot_id + activeTimeframe};
+  const base = {
+    paper_bgcolor: colors.bg,
+    plot_bgcolor: colors.bg,
+    font: {family: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace', size: 10.5, color: colors.muted},
+    margin: {l: 6, r: 68, t: 18, b: 26},
+    showlegend: true,
+    legend: {orientation: "h", x: 0, y: 1.08, font: {size: 10, color: colors.muted}},
+    dragmode: "pan",
+    xaxis: {type: "date", rangeslider: {visible: false}, showgrid: false, zeroline: false, tickfont: {color: colors.muted}},
+    yaxis: {side: "right", gridcolor: colors.line, zeroline: false, tickformat: ",.2f", domain: [0.23, 1], tickfont: {color: colors.muted}},
+    yaxis2: {domain: [0, 0.15], side: "right", showgrid: false, zeroline: false, tickformat: "~s", tickfont: {color: colors.muted}},
+    shapes,
+    uirevision: report.snapshot_id + activeTimeframe,
+  };
   const config = {responsive: true, displayModeBar: false, scrollZoom: true};
   Plotly.react("price-chart", traces, base, config);
-  const momentumLayout = {...base, margin: {l: 6, r: 65, t: 2, b: 20}, showlegend: false, yaxis: {side: "right", range: [0, 100], tickvals: [30, 70], gridcolor: colors.line, zeroline: false}, shapes: [30, 70].map((y) => ({type: "line", xref: "paper", x0: 0, x1: 1, y0: y, y1: y, line: {color: colors.line, dash: "dot", width: 1}}))};
+  const momentumLayout = {
+    ...base,
+    margin: {l: 6, r: 68, t: 4, b: 20},
+    showlegend: false,
+    yaxis: {side: "right", range: [0, 100], tickvals: [30, 70], gridcolor: colors.line, zeroline: false, tickfont: {color: colors.muted}},
+    shapes: [30, 70].map((y) => ({type: "line", xref: "paper", x0: 0, x1: 1, y0: y, y1: y, line: {color: colors.line, dash: "dot", width: 1}})),
+  };
   delete momentumLayout.yaxis2;
-  Plotly.react("momentum-chart", [{type: "scatter", mode: "lines", name: "RSI14", x, y: series.rsi, line: {color: colors.primary, width: 1.4}}], momentumLayout, config);
+  Plotly.react("momentum-chart", [{type: "scatter", mode: "lines", name: "RSI14", x, y: series.rsi, line: {color: colors.primary, width: 1.45}}], momentumLayout, config);
 }
 
 function renderPortfolio() {
@@ -212,6 +240,12 @@ $("#import-form").addEventListener("submit", async (event) => {
     render();
   } catch (error) { showError(error); }
   finally { setBusy(false); }
+});
+
+window.addEventListener("tb:themechange", () => {
+  if (report && report.timeframes && report.timeframes[activeTimeframe]) {
+    renderTimeframe();
+  }
 });
 
 async function initialize() {

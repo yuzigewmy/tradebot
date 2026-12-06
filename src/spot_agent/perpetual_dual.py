@@ -11,7 +11,7 @@ from .contracts import TIMEFRAMES
 from .perpetual_history import MINUTE, SECOND
 from .perpetual_paper import FEE_RATE, SLIPPAGE, PaperAccount, d
 from .perpetual_regime import Brackets, indicators, rolling, shift
-from .perpetual_regime_terms import CAPITAL, ENTRY_ISSUES, FIXED_ENTRY_WINDOW, LEVERAGE, MARGIN, FixedSignalPolicy, adverse_tick
+from .perpetual_regime_terms import CAPITAL, CLOCK_SKEW_MS, ENTRY_ISSUES, FIXED_ENTRY_WINDOW, LEVERAGE, MARGIN, FixedSignalPolicy, adverse_tick
 
 DUAL_STRATEGY = "dual_trend_engine"
 DUAL_VERSION = "perpetual-dual-engine/v1"
@@ -140,7 +140,10 @@ def dual_signal_candidate(instrument, setup, market_quote, rules, now, *, binanc
     closed_at = setup["closed_at"]
     entry_at = closed_at + MINUTE
     expires_at = entry_at + FIXED_ENTRY_WINDOW
-    if not entry_at <= market_quote["ticker_at"] <= now or (now + SECOND - 1) // SECOND * SECOND >= expires_at:
+    if (now < entry_at
+            or not entry_at <= market_quote["ticker_at"] <= now + CLOCK_SKEW_MS
+            or market_quote["ticker_at"] >= expires_at
+            or (now + SECOND - 1) // SECOND * SECOND >= expires_at):
         return None, "未取得入场时间窗内的新盘口"
 
     side = setup["side"]
@@ -149,12 +152,17 @@ def dual_signal_candidate(instrument, setup, market_quote, rules, now, *, binanc
     entry = adverse_tick(market_quote[entry_side], sign, rules.tick, SLIPPAGE)
 
     stop_dist = min(DUAL_MAX_STOP_PCT * float(entry), max(DUAL_MIN_STOP_PCT * float(entry), setup["stop_atr"] * setup["atr"]))
+    target_dist = d(stop_dist) * d(setup["target_r"])
+    if sign == -1:
+        target_dist = min(target_dist, entry * d("0.70"))
     stop = adverse_tick(entry - sign * d(stop_dist), -sign, rules.tick, 0)
-    target = adverse_tick(entry + sign * d(stop_dist) * d(setup["target_r"]), sign, rules.tick, 0)
+    target = adverse_tick(entry + sign * target_dist, sign, rules.tick, 0)
     stop_fill = adverse_tick(stop, -sign, rules.tick, SLIPPAGE)
     target_fill = adverse_tick(target, -sign, rules.tick, SLIPPAGE)
     risk = sign * (entry - stop_fill) + (entry + stop_fill) * FEE_RATE
     reward = sign * (target_fill - entry) - (entry + target_fill) * FEE_RATE
+    if stop <= 0 or target <= 0 or risk <= 0 or reward <= 0:
+        return None, "计算得到的止盈止损价位无效"
     exit_at = entry_at + setup["hold_minutes"] * MINUTE
 
     candidate = {

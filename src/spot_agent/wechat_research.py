@@ -23,6 +23,7 @@ from .perpetual_strategy import detect_trend_setup
 from .service import ROOT, analyze
 
 log = logging.getLogger(__name__)
+CHAT_ERROR_REPLY = "BOSS，本次模型对话未完成，请稍后再试。"
 PROMPT = ROOT / "prompts" / "wechat-assistant.md"
 BEIJING = ZoneInfo("Asia/Shanghai")
 MINUTE = TIMEFRAMES["1m"]
@@ -49,14 +50,14 @@ def signal_message(signal):
     hold = f"\n持仓截止　{time_label(signal['exit_at'])}（北京时间）" if "exit_at" in signal else ""
     agent = f"\n跟踪子 agent　{signal['trade_agent_id']}" if "trade_agent_id" in signal else ""
     position = f"\n模拟逐仓　{signal['margin_budget']} USDT × {signal['leverage']} 倍" if "margin_budget" in signal else ""
-    exchange = signal.get("exchange", "OKX")
+    exchange = signal.get("exchange", "Binance")
     if exchange == "Binance":
-        mode = {"quotes": "行情", "demo": "Demo", "live": "实盘"}[signal["execution_mode"]]
+        mode = {"off": "待机", "quotes": "行情", "demo": "Demo", "live": "实盘"}.get(signal.get("execution_mode"), "行情")
         if "risk_percent" in signal:
             position = f"\n计划逐仓　单笔风险 {signal['risk_percent']:g}% × {signal['leverage']} 倍"
         elif "margin_percent" in signal:
             position = f"\n计划逐仓　钱包余额的 {signal['margin_percent']}% × {signal['leverage']} 倍"
-        else:
+        elif "margin_budget" in signal:
             position = f"\n计划逐仓　{signal['margin_budget']} USDT × {signal['leverage']} 倍"
         exchange = f"币安 {mode}"
     engine = f"（{ENGINES[signal['engine']]}）" if signal.get("engine") in ENGINES else ""
@@ -167,7 +168,7 @@ class WechatResearch:
             async with asyncio.timeout(25):
                 result = await astream_response(self.model_client, url, headers, payload, 22)
             return format_reply(result["output"])
-        except (AgentError, httpx.HTTPError, TimeoutError, json.JSONDecodeError) as error:
+        except (AgentError, httpx.HTTPError, httpx.InvalidURL, TimeoutError, json.JSONDecodeError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
             log.warning("注册通知模型生成失败（%s），发送结构化原信息", type(error).__name__)
             return fallback
 
@@ -185,9 +186,9 @@ class WechatResearch:
         try:
             async with asyncio.timeout(95):
                 reply = await self.run_chat(text, conversation)
-        except (AgentError, httpx.HTTPError, TimeoutError, json.JSONDecodeError) as error:
+        except (AgentError, httpx.HTTPError, httpx.InvalidURL, TimeoutError, json.JSONDecodeError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
             log.warning("微信对话未完成（%s）", type(error).__name__)
-            return "BOSS，本次模型对话未完成，请稍后再试。"
+            return CHAT_ERROR_REPLY
         conversation.append((text, reply))
         return reply
 
@@ -248,7 +249,7 @@ class WechatResearch:
                         exec_mode = getattr(getattr(m, "settings", None), "mode", "off")
                         auto_trading = bool(exec_mode in ("demo", "live") and m.running and m.mode == "signals")
                         item = {
-                            "exchange": getattr(m, "exchange", "OKX"),
+                            "exchange": getattr(m, "exchange", "Binance"),
                             "execution_mode": exec_mode,
                             "auto_trading": auto_trading,
                             "running": m.running, "mode": m.mode,
@@ -274,7 +275,7 @@ class WechatResearch:
                                 f"止损上限 {p.max_stop_pct * 100:.1f}%），带 1.5R 保本与移动止损"
                             )
                         elif m.selected_strategy == AUTO_REGIME_STRATEGY:
-                            regime = (m.evaluation or {}).get("setup", {}).get("regime")
+                            regime = ((m.evaluation or {}).get("setup") or {}).get("regime")
                             if regime:
                                 item["regime"] = regime
                                 item["strategy_detail"] = (
@@ -286,7 +287,7 @@ class WechatResearch:
                                 item["strategy_detail"] = "自动切换 A：强单边自动走 S10(8%风险×30倍)，震荡盘自动切 A1 激进(8%风险×15倍)，等待收盘计算"
                         if exec_mode in ("demo", "live"):
                             if m.selected_strategy == AUTO_REGIME_STRATEGY:
-                                regime = (m.evaluation or {}).get("setup", {}).get("regime")
+                                regime = ((m.evaluation or {}).get("setup") or {}).get("regime")
                                 if regime:
                                     item["sizing"] = (
                                         f"当前 {regime['label']} · 单笔止损风险 {regime['active_risk_percent']:g}% × "
@@ -318,7 +319,7 @@ class WechatResearch:
                     except KeyError as exc:
                         return {"error": str(exc).strip("'")}
                     return {"ok": True, "user": updated, "account_tab_visible": False}
-        except (MarketError, aiohttp.ClientError, ccxt.BaseError, TimeoutError, json.JSONDecodeError) as error:
+        except (MarketError, aiohttp.ClientError, ccxt.BaseError, TimeoutError, json.JSONDecodeError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
             log.warning("微信工具 %s 未取得数据（%s）", name, type(error).__name__)
             return {"error": "本次未取得该工具的数据"}
 
@@ -339,16 +340,16 @@ class WechatResearch:
         for path in paths:
             report = json.loads(path.read_text(encoding="utf-8"))
             if report.get("selected_strategy", "all") == strategy:
-                return {"kind": "历史模拟", "exchange": "OKX", "instruments": list(report["rules"]),
+                return {"kind": "历史模拟", "exchange": report.get("exchange", "Binance"), "instruments": list(report["rules"]),
                         "policy_version": report.get("policy_version", "perpetual-entry/v1"), "selected_strategy": strategy,
                         **{key: report[key] for key in fields}}
         return {"error": "本机没有该策略的回测报告"}
 
     async def snapshot(self, asset, market):
         if market == "spot":
-            report = await asyncio.to_thread(analyze, AnalyzeInput(symbol=f"{asset}/USDT"))
+            report = await asyncio.to_thread(analyze, AnalyzeInput(exchange="binance", symbol=f"{asset}/USDT"))
             fields = ("price", "trend_label", "structure", "indicators", "zones", "cautions")
-            return {"exchange": "OKX", "symbol": report["symbol"], "market": "spot", "as_of_beijing": time_label(report["as_of"]),
+            return {"exchange": "Binance", "symbol": report["symbol"], "market": "spot", "as_of_beijing": time_label(report["as_of"]),
                     "timeframes": {tf: {**{field: row[field] for field in fields}, "closed_at_beijing": time_label(row["last_closed_at"])}
                                    for tf, row in report["timeframes"].items()}, "consensus": report["consensus"]}
 

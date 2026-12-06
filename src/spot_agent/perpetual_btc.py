@@ -43,7 +43,7 @@ def trend_leg(frame, four_hour, sign, volume_floor):
         trend = four_hour["ema"][indices] < four_hour["slow"][indices]
         crosses = (shift(close) >= shift(basis)) & (close < basis) & (close < shift(frame["low"]))
     trend &= indices >= 0
-    volume_ok = frame["volume_ratio"] >= volume_floor
+    volume_ok = np.isfinite(frame["volume_ratio"]) & (frame["volume_ratio"] >= volume_floor)
     valid = trend & crosses & volume_ok & (frame["atr"] > 0)
     return basis, trend, crosses, volume_ok, valid
 
@@ -73,10 +73,11 @@ def live_btc_setup(windows):
     for timeframe, sign, floor in BTC_LEGS:
         frame = frame_for(timeframe)
         basis, trend, crosses, volume_ok, valid = trend_leg(frame, four_hour, sign, floor)
+        vr = float(frame["volume_ratio"][-1])
         evidence.append({
             "timeframe": timeframe, "side": "long" if sign == 1 else "short",
             "closed_at": int(frame["times"][-1]), "atr": float(frame["atr"][-1]),
-            "stop_anchor": float(basis[-1]), "volume_ratio": float(frame["volume_ratio"][-1]),
+            "stop_anchor": float(basis[-1]), "volume_ratio": vr if np.isfinite(vr) else 0.0,
             "trend_pass": bool(trend[-1]), "range_cross": bool(crosses[-1]), "volume_pass": bool(volume_ok[-1]),
             "strategy": BTC_STRATEGY if valid[-1] else None,
         })

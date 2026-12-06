@@ -76,3 +76,60 @@ def test_macro_a1_triggers_1d_donchian_breakout_on_daily_close():
     assert setup["side"] == "long"
     assert setup["timeframe"] == "1d"
     assert setup["hold_minutes"] == 720 * 60
+    assert isinstance(setup["stop_anchor"], float) and setup["stop_anchor"] > 0
+
+
+def test_macro_a1_stop_anchor_short_cap_skew_and_max_notional():
+    import json
+    import math
+    from spot_agent.perpetual_market import InstrumentRules
+    from spot_agent.perpetual_paper import d
+    from spot_agent.perpetual_trade import TradeAgent
+
+    end = 1795500000000 // TIMEFRAMES["1d"] * TIMEFRAMES["1d"]
+    d1 = _bars("1d", 160, end, start_price=100.0, step=0.4, spread=0.5)
+    h4 = _bars("4h", 160, end, start_price=120.0, step=0.3, spread=0.3)
+    setup = macro_a1_setup({"4h": h4, "1d": d1}, MACRO_A1_AGGRESSIVE)
+    assert isinstance(setup["stop_anchor"], float)
+    assert math.isfinite(setup["stop_anchor"]) and setup["stop_anchor"] > 0
+    json.dumps(setup, allow_nan=False)
+    signal = {
+        "id": "sig:macro", "instrument": "ETH-USDT-SWAP", "side": "long",
+        "published_at": end + 1000, "entry": 100.0, "stop_loss": 95.0,
+        "take_profit": 140.0, "event": {"setup": setup},
+    }
+    assert TradeAgent(signal, None, None, None, None).anchor > 0
+
+    now = end + TIMEFRAMES["1m"] + 1000
+    # Short with MACRO_A1_STEADY M5: 7.5% stop * 10R = 75% > 70% cap
+    short_setup = {
+        "strategy": MACRO_A1_STEADY, "engine": "m5_1d_donchian", "side": "short",
+        "closed_at": end, "close": 100.0, "atr": 10.0, "stop_anchor": 102.0,
+        "breakeven_r": 1.5, "trailing_atr": 2.5, "target_r": 10.0, "stop_atr": 2.0,
+        "hold_minutes": 720 * 60, "cooldown_minutes": 48 * 60,
+    }
+    b_rules = BinanceRules(Decimal("0.01"), Decimal("0.001"), Decimal("0.001"), Decimal("10"), Decimal("20"))
+    quote = {"bid": 100.0, "ask": 100.05, "last": 100.0, "mark": 100.0,
+             "bid_size": 5000.0, "ask_size": 5000.0, "ticker_at": now + 2000, "funding_at": now + 60_000}
+    cand, issue = macro_a1_signal_candidate("ETH-USDT-SWAP", MACRO_A1_STEADY, short_setup, quote, b_rules, now, binance=True)
+    assert issue is None
+    assert cand["take_profit"] >= cand["entry"] * 0.29
+
+    bad, bad_issue = macro_a1_signal_candidate(
+        "ETH-USDT-SWAP", MACRO_A1_STEADY, short_setup, quote | {"ticker_at": now + 6000}, b_rules, now, binance=True,
+    )
+    assert bad is None and bad_issue == "未取得入场时间窗内的新盘口"
+
+    inv, inv_issue = macro_a1_signal_candidate(
+        "ETH-USDT-SWAP", MACRO_A1_STEADY, short_setup | {"target_r": 0.0}, quote, b_rules, now, binance=True,
+    )
+    assert inv is None and inv_issue == "计算得到的止盈止损价位无效"
+
+    # OKX PaperAccount enforces max_notional_multiple (10x on MACRO_A1_AGGRESSIVE vs 15x leverage)
+    okx_rules = InstrumentRules(*map(d, ("0.01", "1", "1", "1", "10000", "0.004", "50")))
+    tight_setup = short_setup | {"strategy": MACRO_A1_AGGRESSIVE, "side": "long", "atr": 0.1}
+    okx_cand, okx_issue = macro_a1_signal_candidate(
+        "ETH-USDT-SWAP", MACRO_A1_AGGRESSIVE, tight_setup, quote, okx_rules, now, binance=False,
+    )
+    assert okx_issue is None
+    assert okx_cand["contracts"] * okx_cand["entry"] <= 1000.0 * float(MACRO_PROFILES[MACRO_A1_AGGRESSIVE].max_notional_multiple) + 1e-6

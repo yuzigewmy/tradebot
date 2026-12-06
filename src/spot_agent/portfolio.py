@@ -18,16 +18,16 @@ def assess_portfolio(position, price, eligible):
     if position.available_quantity < quantity:
         reasons.append("部分持仓不可卖出，不能假设全部可按退出价平仓，暂停新增。")
     existing_risk = quantity * max(0, price - exit_proceeds)
-    risk_per_coin = buy_cost - exit_proceeds
+    risk_per_coin = max(0, buy_cost - exit_proceeds)
     remaining = max(0, budget - existing_risk)
     cash_cap = position.cash / buy_cost
     weight_cap = max(0, (weight_limit * equity - quantity * price) / (price + weight_limit * (buy_cost - price)))
     risk_cap = remaining / risk_per_coin if position.exit_price < price else 0
-    if remaining == 0:
+    if remaining == 0 and existing_risk > 0:
         reasons.append("已有持仓已占满本次资金的风险预算。")
     if cash_cap == 0:
         reasons.append("可用现金为0。")
-    if weight_cap == 0:
+    if weight_cap == 0 and equity > 0:
         reasons.append("已达到单币权重上限。")
     additional = 0 if reasons else min(risk_cap, cash_cap, weight_cap)
     sale_cost = price - price * (1 - slippage) * (1 - fee)

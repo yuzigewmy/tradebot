@@ -45,7 +45,7 @@ def test_btc_uses_closed_trend_and_entry_side_and_binds_child(tmp_path, monkeypa
 
     monkeypatch.setattr("spot_agent.perpetual_monitor.now_ms", lambda: clock)
     monkeypatch.setattr("spot_agent.perpetual_monitor.asyncio.sleep", sleep)
-    monkeypatch.setattr("spot_agent.perpetual_monitor.quote", quote)
+    monkeypatch.setattr(PerpetualMonitor, "get_quote", quote)
 
     async def run():
         journal = SignalJournal(tmp_path / "signals.jsonl", published.append, follow_trades=True)
@@ -92,7 +92,7 @@ def test_fixed_signal_retries_stale_quote_within_two_minute_window(tmp_path, mon
 
     monkeypatch.setattr("spot_agent.perpetual_monitor.now_ms", lambda: clock)
     monkeypatch.setattr("spot_agent.perpetual_monitor.asyncio.sleep", sleep)
-    monkeypatch.setattr("spot_agent.perpetual_monitor.quote", quote)
+    monkeypatch.setattr(PerpetualMonitor, "get_quote", quote)
 
     async def run():
         journal = SignalJournal(tmp_path / "signals.jsonl", published.append, follow_trades=True)

@@ -102,3 +102,45 @@ def test_auto_regime_routes_chop_or_divergence_to_a1_aggressive_15x():
     assert cand["risk_percent"] == 8.0
     assert cand["max_notional_multiple"] == 10.0
     assert abs(cand["entry"] - cand["stop_loss"]) / cand["entry"] <= 0.0505
+    assert isinstance(setup["stop_anchor"], float) and math.isfinite(setup["stop_anchor"]) and setup["stop_anchor"] > 0
+
+
+def test_auto_regime_trend_enforces_max_notional_clock_skew_and_price_guards():
+    from spot_agent.perpetual_market import InstrumentRules
+    from spot_agent.perpetual_paper import d
+    from spot_agent.perpetual_router import ROUTER_S10_MAX_NOTIONAL
+
+    end = 1795500000000 // TIMEFRAMES["1d"] * TIMEFRAMES["1d"]
+    now = end + TIMEFRAMES["1m"] + 1000
+    okx_rules = InstrumentRules(*map(d, ("0.01", "1", "1", "1", "10000", "0.004", "50")))
+    # Tight 0.4% stop with 8% risk wants 20x notional and 30x leverage allows 30x, but router caps at 15x
+    setup = {
+        "strategy": AUTO_REGIME_STRATEGY, "routed_strategy": DUAL_STRATEGY, "engine": "s4_pullback",
+        "side": "long", "closed_at": end, "close": 100.0, "atr": 0.1, "stop_anchor": 99.5,
+        "breakeven_r": 1.2, "trailing_atr": 0.0, "target_r": 2.5, "stop_atr": 2.0,
+        "hold_minutes": 48 * 60,
+    }
+    quote = {"bid": 99.95, "ask": 100.0, "last": 100.0, "mark": 100.0,
+             "bid_size": 5000.0, "ask_size": 5000.0, "ticker_at": now + 2000, "funding_at": now + 60_000}
+    cand, issue = auto_regime_signal_candidate("ETH-USDT-SWAP", setup, quote, okx_rules, now, binance=False)
+    assert issue is None
+    assert cand["contracts"] * cand["entry"] <= 1000.0 * float(ROUTER_S10_MAX_NOTIONAL) + 1e-6
+
+    # Excessive future ticker rejected
+    bad, bad_issue = auto_regime_signal_candidate(
+        "ETH-USDT-SWAP", setup, quote | {"ticker_at": now + 6000}, okx_rules, now, binance=True,
+    )
+    assert bad is None and bad_issue == "未取得入场时间窗内的新盘口"
+
+    # Short target cap & non-positive reward guard
+    b_rules = BinanceRules(Decimal("0.01"), Decimal("0.001"), Decimal("0.001"), Decimal("10"), Decimal("20"))
+    short_cand, short_issue = auto_regime_signal_candidate(
+        "ETH-USDT-SWAP", setup | {"side": "short", "atr": 5.0, "target_r": 50.0}, quote, b_rules, now, binance=True,
+    )
+    assert short_issue is None
+    assert short_cand["take_profit"] >= short_cand["entry"] * 0.29
+
+    inv, inv_issue = auto_regime_signal_candidate(
+        "ETH-USDT-SWAP", setup | {"target_r": 0.0}, quote, b_rules, now, binance=True,
+    )
+    assert inv is None and inv_issue == "计算得到的止盈止损价位无效"

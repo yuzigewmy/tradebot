@@ -1,74 +1,142 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>自动开单 · 加密研究台</title>
+  <meta name="color-scheme" content="dark light">
+  <title>自动执行 · Meridian 加密量化终端</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
-  <link rel="stylesheet" href="/static/auto-trade.css?v=2">
-  <script defer src="/static/auto-trade.js?v=7"></script>
-  <script defer src="/static/auth-nav.js?v=2"></script>
+  <script>try{const u=new URLSearchParams(location.search).get("theme"),t=u==="light"||u==="dark"?u:localStorage.getItem("tb_theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch{}</script>
+  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/auto-trade.css?v=6">
+  <script defer src="/static/auto-trade.js?v=8"></script>
+  <script defer src="/static/auth-nav.js?v=4"></script>
 </head>
 <body>
   <header class="app-header">
     <div class="header-inner">
-      <a href="/" class="brand"><span class="brand-mark" aria-hidden="true">≋</span><strong>加密研究台</strong><span class="brand-note">现货 · 永续 · 自动执行</span></a>
-      <nav class="workspace-nav" aria-label="研究台"><a href="/">现货</a><a href="/perpetual">永续合约</a><a href="/static/auto-trade.html" aria-current="page">自动开单</a><a href="/account">账户</a><a href="/wechat">微信</a></nav>
+      <a href="/" class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1.5 10.5 5 6.5l3 3 4.5-5.5 2 2"/>
+            <path d="M1.5 13.5h13"/>
+          </svg>
+        </span>
+        <strong>加密研究台</strong>
+        <span class="brand-note">MERIDIAN · DESK</span>
+      </a>
+      <nav class="workspace-nav" aria-label="研究台">
+        <a href="/">现货研究</a>
+        <a href="/perpetual">永续研判</a>
+        <a href="/static/auto-trade.html" aria-current="page">自动执行</a>
+        <a href="/account">合约账户</a>
+        <a href="/wechat">微信终端</a>
+      </nav>
     </div>
   </header>
   <main class="auto-trade-main">
     <div class="page-heading">
-      <div><h1>自动开单</h1><p>U 本位永续 · 无人值守</p></div>
+      <div>
+        <h1>全天候自动执行流水线</h1>
+        <p>Binance USDⓈ-M 永续 · 逐仓风控隔离 · 交易所真实成交结算</p>
+      </div>
       <div class="runtime-heading">
         <span class="monitor-state" id="runtime-state" role="status">正在读取后台状态</span>
-        <time class="quiet" id="snapshot-time" hidden></time>
+        <time class="quiet mono" id="snapshot-time" hidden></time>
       </div>
     </div>
+
     <p class="error" id="runtime-error" role="status" hidden>暂时无法读取后台状态，页面会自动重试。</p>
 
     <dl class="execution-summary" aria-label="执行设置与连接状态">
-      <div><dt>执行环境</dt><dd id="execution-mode">—</dd><dd class="quiet" id="running-count"></dd></div>
-      <div><dt>每单保证金</dt><dd id="margin-budget">—</dd><dd class="quiet">开仓前按当时余额计算</dd></div>
-      <div><dt>杠杆与仓位</dt><dd id="trade-leverage">—</dd><dd class="quiet">每个合约最多同时一仓</dd></div>
-      <div><dt><a href="/wechat">微信机器人</a></dt><dd id="wechat-state">—</dd><dd class="quiet" id="wechat-delivery"></dd></div>
+      <div>
+        <dt>执行通道与节点</dt>
+        <dd id="execution-mode">—</dd>
+        <dd class="quiet" id="running-count"></dd>
+      </div>
+      <div>
+        <dt>单笔风险 / 保证金预算</dt>
+        <dd id="margin-budget" class="mono">—</dd>
+        <dd class="quiet">开仓前按当时余额计算</dd>
+      </div>
+      <div>
+        <dt>杠杆与持仓约束</dt>
+        <dd id="trade-leverage" class="mono">—</dd>
+        <dd class="quiet">每个合约最多同时一仓</dd>
+      </div>
+      <div>
+        <dt><a href="/wechat">微信指令与推送桥接 ↗</a></dt>
+        <dd id="wechat-state">—</dd>
+        <dd class="quiet mono" id="wechat-delivery"></dd>
+      </div>
     </dl>
 
     <section class="workflow-section" aria-labelledby="workflow-heading">
       <div class="section-heading">
-        <h2 id="workflow-heading">后台工作流</h2>
+        <h2 id="workflow-heading">合约实时执行状态机</h2>
         <div class="contract-switch" role="group" aria-label="选择合约">
           <button type="button" data-asset="BTC" aria-pressed="true" aria-controls="trade-flow">BTCUSDT</button>
           <button type="button" data-asset="ETH" aria-pressed="false" aria-controls="trade-flow">ETHUSDT</button>
           <button type="button" data-asset="SOL" aria-pressed="false" aria-controls="trade-flow">SOLUSDT</button>
         </div>
       </div>
+
       <div class="contract-status">
         <strong id="contract-strategy">正在读取策略</strong>
         <span class="monitor-state" id="contract-state"></span>
-        <time class="quiet" id="contract-close" hidden></time>
+        <time class="quiet mono" id="contract-close" hidden></time>
         <p class="quiet" id="contract-detail" hidden></p>
       </div>
+
       <ol id="trade-flow" class="trade-flow" role="list">
-        <li><h3>收盘研判</h3><p>读取已收盘 K 线，按 BTC、ETH 或 SOL 策略判断入场条件。</p><span class="step-state" id="market-step">等待状态</span></li>
-        <li><h3>发布信号</h3><p>记录方向、开仓参考价、止盈和止损，同步微信。</p><span class="step-state" id="signal-step">等待状态</span></li>
-        <li><h3>自动开仓</h3><p>信号发布后核对资金和退出价位，随即提交市价单。</p><span class="step-state" id="entry-step">等待状态</span></li>
-        <li><h3>挂止盈止损</h3><p>按实际仓位先挂止损，再挂止盈。子 agent 跟踪并推送提前退出建议。</p><span class="step-state" id="protection-step">等待状态</span></li>
-        <li><h3>平仓结案</h3><p>触发止盈止损或达到持仓期限时平仓，按币安成交核算结果并推送微信。</p><span class="step-state" id="close-step">等待状态</span></li>
+        <li>
+          <h3>收盘扫描</h3>
+          <p>严格校验多周期 K 线收盘连续性，按合约专属策略评估触发条件。</p>
+          <span class="step-state" id="market-step">等待状态</span>
+        </li>
+        <li>
+          <h3>信号签发</h3>
+          <p>锁定方向、参考价、止盈止损与风险参数，落盘账本并同步推送微信。</p>
+          <span class="step-state" id="signal-step">等待状态</span>
+        </li>
+        <li>
+          <h3>市价建仓</h3>
+          <p>入场窗内核验实时余额、杠杆档位与盘口边界，随即提交市价开仓单。</p>
+          <span class="step-state" id="entry-step">等待状态</span>
+        </li>
+        <li>
+          <h3>保护与跟踪</h3>
+          <p>按成交仓位挂妥止损止盈条件单，执行保本/移动止损及子 Agent 复核。</p>
+          <span class="step-state" id="protection-step">等待状态</span>
+        </li>
+        <li>
+          <h3>成交结案</h3>
+          <p>止盈止损或到期平仓后，拉取币安成交与资金费流水精准核算净盈亏。</p>
+          <span class="step-state" id="close-step">等待状态</span>
+        </li>
       </ol>
-      <p class="quiet" id="tracked-signal" hidden></p>
+      <p class="quiet mono" id="tracked-signal" hidden></p>
     </section>
 
     <section class="activity-section" aria-labelledby="activity-heading">
       <div class="section-heading">
-        <h2 id="activity-heading">最近信号与结案</h2>
-        <a class="quiet" href="/perpetual">查看永续监控</a>
+        <h2 id="activity-heading">最近自动委托与结案台账</h2>
+        <a class="quiet mono" href="/perpetual">切换至永续研判台 ↗</a>
       </div>
       <p class="activity-empty" id="activity-empty" role="status">正在读取信号记录</p>
       <div class="table-scroll" id="activity-table" hidden>
         <table aria-labelledby="activity-heading">
-          <thead><tr><th scope="col">发布于（北京时间）</th><th scope="col">合约与方向</th><th scope="col">开仓参考价</th><th scope="col">止盈</th><th scope="col">止损</th><th scope="col">结果</th><th scope="col">子 agent ID</th></tr></thead>
+          <thead>
+            <tr>
+              <th scope="col">发布于（北京时间）</th>
+              <th scope="col">合约与方向</th>
+              <th scope="col">开仓参考价</th>
+              <th scope="col">止盈</th>
+              <th scope="col">止损</th>
+              <th scope="col">执行结果</th>
+              <th scope="col">子 Agent ID</th>
+            </tr>
+          </thead>
           <tbody id="activity-rows"></tbody>
         </table>
       </div>

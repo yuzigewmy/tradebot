@@ -3,12 +3,13 @@
 import asyncio
 from dataclasses import dataclass, field
 from decimal import Decimal
+import json
 import os
 from typing import Literal
 
 from binance_common.configuration import ConfigurationRestAPI
-from binance_common.errors import (BadRequestError, ClientError, Error, NetworkError, RateLimitBanError,
-                                   ServerError, TooManyRequestsError)
+from binance_common.errors import (BadRequestError, ClientError, Error, ForbiddenError, NetworkError,
+                                   NotFoundError, RateLimitBanError, ServerError, TooManyRequestsError)
 from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import DerivativesTradingUsdsFutures
 from binance_sdk_derivatives_trading_usds_futures.rest_api.models import enums
 from pydantic import TypeAdapter
@@ -18,6 +19,8 @@ from .binance_market import DEMO_URL, LIVE_URL
 from .perpetual_regime_terms import LEVERAGE
 
 MARGIN_PERCENT = 25
+FILLS_WINDOW_MS = 6 * 86_400_000
+HISTORY_LIMIT = 1000
 
 
 @dataclass(frozen=True)
@@ -75,13 +78,20 @@ class BinanceFutures:
             code = getattr(exc, "status_code", None)
             if isinstance(exc, BadRequestError) and code in missing:
                 return None
-            unknown = isinstance(exc, (ClientError, NetworkError, ServerError)) or code in (-1000, -1001, -1006, -1007)
+            unknown = (isinstance(exc, (ClientError, NetworkError, ServerError, NotFoundError))
+                       or code in (-1000, -1001, -1006, -1007))
             retry_after = None
             if isinstance(exc, (TooManyRequestsError, RateLimitBanError)):
                 retry_after = exc.retry_after or (60 if isinstance(exc, RateLimitBanError) else 10)
+            elif isinstance(exc, ForbiddenError):
+                retry_after = 10
+            elif isinstance(exc, BadRequestError) and code == -1021:
+                retry_after = 2
             # SDK network error strings may contain signed URLs.
             raise BinanceError(f"{method}：{type(exc).__name__}" + (f" {code}" if code is not None else ""),
                                code=code, unknown=unknown, retry_after=retry_after) from None
+        except (json.JSONDecodeError, ValueError):
+            raise BinanceError(f"{method}：响应内容解析失败", unknown=True) from None
 
     async def call(self, operation, *args):
         pending = asyncio.create_task(asyncio.to_thread(getattr(self, operation), *args))
@@ -189,8 +199,69 @@ class BinanceFutures:
         return self.request("cancel_algo_order", client_algo_id=client_id, missing=(-2011, -2013))
 
     def fills(self, symbol, start, end):
-        return self.request("account_trade_list", symbol=symbol, start_time=start, end_time=end, limit=1000)
+        if start > end:
+            return []
+        rows, seen = [], set()
+        cursor = start
+        while cursor <= end:
+            chunk_end = min(end, cursor + FILLS_WINDOW_MS)
+            batch = self.request("account_trade_list", symbol=symbol, start_time=cursor, end_time=chunk_end, limit=HISTORY_LIMIT)
+            if cursor == start and chunk_end == end and len(batch) < HISTORY_LIMIT:
+                return batch
+            for row in batch:
+                row_id = row.get("id")
+                if row_id is None or row_id not in seen:
+                    if row_id is not None:
+                        seen.add(row_id)
+                    rows.append(row)
+            if len(batch) < HISTORY_LIMIT:
+                cursor = chunk_end + 1
+                continue
+            last_time = max(row["time"] for row in batch)
+            if last_time > cursor:
+                cursor = last_time
+                continue
+            if not all("id" in row for row in batch):
+                cursor = last_time + 1
+                continue
+            from_id = max(row["id"] for row in batch) + 1
+            while True:
+                batch = self.request("account_trade_list", symbol=symbol, from_id=from_id, limit=HISTORY_LIMIT)
+                if not batch:
+                    return rows
+                for row in batch:
+                    if row["time"] > end:
+                        continue
+                    row_id = row.get("id")
+                    if row_id is None or row_id not in seen:
+                        if row_id is not None:
+                            seen.add(row_id)
+                        rows.append(row)
+                if len(batch) < HISTORY_LIMIT or max(row["time"] for row in batch) > end:
+                    return rows
+                from_id = max(row["id"] for row in batch) + 1
+        return rows
 
     def funding(self, symbol, start, end):
-        return self.request("get_income_history", symbol=symbol, income_type=enums.GetIncomeHistoryIncomeTypeEnum.FUNDING_FEE,
-                            start_time=start, end_time=end)
+        if start > end:
+            return []
+        rows, seen = [], set()
+        cursor = start
+        while cursor <= end:
+            batch = self.request("get_income_history", symbol=symbol,
+                                 income_type=enums.GetIncomeHistoryIncomeTypeEnum.FUNDING_FEE,
+                                 start_time=cursor, end_time=end, limit=HISTORY_LIMIT)
+            if cursor == start and len(batch) < HISTORY_LIMIT:
+                return batch
+            for row in batch:
+                tran_id = row.get("tranId")
+                if tran_id in (None, "") or tran_id not in seen:
+                    if tran_id not in (None, ""):
+                        seen.add(tran_id)
+                    rows.append(row)
+            if len(batch) < HISTORY_LIMIT:
+                break
+            last_time = max(row["time"] for row in batch)
+            has_ids = all(row.get("tranId") not in (None, "") for row in batch)
+            cursor = last_time if has_ids and last_time > cursor else last_time + 1
+        return rows

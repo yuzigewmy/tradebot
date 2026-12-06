@@ -1,38 +1,90 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>永续合约 · 开仓研判</title>
+  <meta name="color-scheme" content="dark light">
+  <title>永续研判 · Meridian 加密量化终端</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
-  <link rel="stylesheet" href="/static/perpetual.css?v=3">
+  <script>try{const u=new URLSearchParams(location.search).get("theme"),t=u==="light"||u==="dark"?u:localStorage.getItem("tb_theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch{}</script>
+  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/perpetual.css?v=6">
   <script defer src="/static/plotly.min.js"></script>
-  <script defer src="/static/perpetual.js?v=13"></script>
-  <script defer src="/static/auth-nav.js?v=2"></script>
+  <script defer src="/static/perpetual.js?v=15"></script>
+  <script defer src="/static/auth-nav.js?v=4"></script>
 </head>
 <body>
   <header class="app-header">
     <div class="header-inner">
-      <a href="/" class="brand"><span class="brand-mark" aria-hidden="true">≋</span><strong>加密研究台</strong><span class="brand-note">现货 · 永续 · 自动执行</span></a>
-      <nav class="workspace-nav" aria-label="研究台"><a href="/">现货</a><a href="/perpetual" aria-current="page">永续合约</a><a href="/static/auto-trade.html">自动开单</a><a href="/account">账户</a><a href="/wechat">微信</a></nav>
+      <a href="/" class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1.5 10.5 5 6.5l3 3 4.5-5.5 2 2"/>
+            <path d="M1.5 13.5h13"/>
+          </svg>
+        </span>
+        <strong>加密研究台</strong>
+        <span class="brand-note">MERIDIAN · DESK</span>
+      </a>
+      <nav class="workspace-nav" aria-label="研究台">
+        <a href="/">现货研究</a>
+        <a href="/perpetual" aria-current="page">永续研判</a>
+        <a href="/static/auto-trade.html">自动执行</a>
+        <a href="/account">合约账户</a>
+        <a href="/wechat">微信终端</a>
+      </nav>
     </div>
   </header>
   <main class="perpetual-main">
-    <div class="page-heading"><div><h1>永续开仓研判</h1><p id="exchange-label">USDT 线性永续</p></div><span id="monitor-status" class="status-tag" role="status">读取监控状态</span></div>
-    <form id="monitor-form" class="toolbar">
-      <label>合约<select id="instrument"><option value="BTC-USDT-SWAP">BTC / USDT</option><option value="ETH-USDT-SWAP">ETH / USDT</option><option value="SOL-USDT-SWAP">SOL / USDT</option></select></label>
-      <label>监控方式<select id="review-mode"><option value="observe">行情观察</option><option value="signals">生成并推送信号</option></select></label>
-      <label>开仓策略<select id="strategy-select"><option value="btc_squeeze_don14">BTC 专属 D3 · 4H挤压突破 + 1D唐奇安14（15×）</option><option value="btc_daily_don20">BTC 专属 D6 · 1D唐奇安20 慢速海龟（12×）</option><option value="eth_wide_st_don14">ETH 专属 D3/D6 · 4H宽超趋势 + 1D唐奇安14（15×）</option><option value="sol_daily_st30">SOL 专属 D3/D6 · 1D宽超趋势 ST(10,3.0)（10×）</option><option value="auto_regime_router">自动切换 A（强单边 S10·30× / 震荡 A1·15×）</option><option value="dual_trend_engine">S10 双引擎顺势（回踩 + 突破 · 30×）</option><option value="macro_a1_aggressive">A1 宏观双引擎 · 激进版（4H超趋势 + 1D唐奇安 · 15×）</option><option value="macro_a1_steady">A1 宏观双引擎 · 稳健版（4H超趋势 + 1D唐奇安 · 10×）</option><option value="all">回踩与突破</option><option value="channel_breakout">仅区间突破</option><option value="trend_pullback">仅趋势回踩</option><option value="btc_trend_reclaim">多周期均线确认（仅 BTC）</option><option value="eth_compression_short" disabled>30 分钟波动收缩做空（仅 ETH）</option></select></label>
+    <div class="page-heading">
+      <div>
+        <h1>永续合约实时研判与执行监控</h1>
+        <p id="exchange-label">币安 USDⓈ-M 线性永续</p>
+      </div>
+      <span id="monitor-status" class="status-tag" role="status">读取监控状态</span>
+    </div>
+
+    <form id="monitor-form" class="toolbar perpetual-toolbar">
+      <label>监控合约
+        <select id="instrument">
+          <option value="BTC-USDT-SWAP">BTC / USDT</option>
+          <option value="ETH-USDT-SWAP">ETH / USDT</option>
+          <option value="SOL-USDT-SWAP">SOL / USDT</option>
+        </select>
+      </label>
+      <label>运行模式
+        <select id="review-mode">
+          <option value="observe">行情观察</option>
+          <option value="signals">生成并推送信号</option>
+        </select>
+      </label>
+      <label class="strategy-field">激活策略引擎
+        <select id="strategy-select">
+          <option value="btc_squeeze_don14">BTC 专属 D3 · 4H挤压突破 + 1D唐奇安14（15×）</option>
+          <option value="btc_daily_don20">BTC 专属 D6 · 1D唐奇安20 慢速海龟（12×）</option>
+          <option value="eth_wide_st_don14">ETH 专属 D3/D6 · 4H宽超趋势 + 1D唐奇安14（15×）</option>
+          <option value="sol_daily_st30">SOL 专属 D3/D6 · 1D宽超趋势 ST(10,3.0)（10×）</option>
+          <option value="auto_regime_router">自动切换 A（强单边 S10·30× / 震荡 A1·15×）</option>
+          <option value="dual_trend_engine">S10 双引擎顺势（回踩 + 突破 · 30×）</option>
+          <option value="macro_a1_aggressive">A1 宏观双引擎 · 激进版（4H超趋势 + 1D唐奇安 · 15×）</option>
+          <option value="macro_a1_steady">A1 宏观双引擎 · 稳健版（4H超趋势 + 1D唐奇安 · 10×）</option>
+          <option value="btc_trend_reclaim">多周期均线确认（仅 BTC）</option>
+          <option value="eth_compression_short" disabled>30 分钟波动收缩做空（仅 ETH）</option>
+        </select>
+      </label>
       <button class="primary" id="start-monitor" type="submit" disabled>启动监控</button>
       <button class="secondary" id="stop-monitor" type="button" disabled>停止监控</button>
       <span id="model-config" class="toolbar-note"></span>
     </form>
+
     <p id="monitor-error" class="error" role="alert" hidden></p>
 
     <section id="signal-strip" class="signal-strip" aria-label="最新开仓信号" hidden>
-      <div><p id="signal-status" class="quiet"></p><h2 id="signal-title"></h2><p id="signal-clock" class="quiet"></p></div>
+      <div class="signal-meta">
+        <p id="signal-status" class="quiet mono"></p>
+        <h2 id="signal-title"></h2>
+        <p id="signal-clock" class="quiet mono"></p>
+      </div>
       <dl id="signal-levels" class="signal-levels"></dl>
     </section>
 
@@ -47,31 +99,62 @@
             <button type="button" aria-selected="false" data-period="4h">4H</button>
             <button type="button" aria-selected="false" data-period="1d">1D</button>
           </div>
-          <span id="chart-time" class="quiet"></span>
+          <span id="chart-time" class="quiet mono"></span>
         </div>
         <div id="swap-chart" class="price-chart" hidden></div>
-        <div id="chart-empty" class="empty-state"><p>等待行情</p><span class="quiet">监控未启动</span></div>
-        <p class="chart-caption">成交 K 线 · 灰色为形成中 · 图表时间 UTC</p>
+        <div id="chart-empty" class="empty-state">
+          <p>等待永续行情流</p>
+          <span class="quiet">选择策略并启动监控后实时绘出已收盘与形成中 K 线</span>
+        </div>
+        <p class="chart-caption">实色为已收盘 K 线 · 冷灰为当前形成中 K 线（不参与触发） · 图表时间统一 UTC</p>
       </section>
+
       <aside class="verdict-section" aria-label="策略与模型状态">
-        <h2>收盘分析</h2><p id="setup-title" class="state-title">暂无收盘评估</p>
+        <h2>收盘策略遥测</h2>
+        <p id="setup-title" class="state-title">暂无收盘评估</p>
         <p id="market-note" class="quiet"></p>
         <div id="swap-context" class="cycle-summary"></div>
         <dl id="setup-info" class="quote-info" hidden></dl>
         <dl id="quote-info" class="quote-info" hidden></dl>
         <div class="subsection review-section">
-          <h3 id="review-heading">模型复核</h3><p id="review-meta" class="quiet">等待策略候选</p>
-          <p id="review-cost" class="quiet"></p><p id="review-summary"></p><p id="review-counter"></p><p id="review-evidence" class="quiet mono"></p>
+          <h3 id="review-heading">入场与模型复核</h3>
+          <p id="review-meta" class="quiet">等待策略候选</p>
+          <p id="review-cost" class="quiet mono"></p>
+          <p id="review-summary"></p>
+          <p id="review-counter"></p>
+          <p id="review-evidence" class="quiet mono"></p>
         </div>
       </aside>
     </div>
 
     <section class="evidence-section">
-      <div class="section-heading"><h2>信号记录</h2><span id="policy-label" class="quiet mono"></span></div>
-      <p id="signals-empty" class="quiet">暂无开仓信号。</p>
-      <div class="table-scroll" id="history-table" hidden><table class="signal-history"><thead><tr><th>触发收盘 / 北京时间</th><th>策略</th><th>开仓参考</th><th>止盈</th><th>止损</th><th>净收益风险比</th><th id="signal-result-label" scope="col">信号结果</th></tr></thead><tbody id="signal-rows"></tbody></table></div>
+      <div class="section-heading">
+        <h2>已发布信号与执行台账</h2>
+        <span id="policy-label" class="quiet mono"></span>
+      </div>
+      <p id="signals-empty" class="quiet">暂无开仓信号记录。</p>
+      <div class="table-scroll" id="history-table" hidden>
+        <table class="signal-history">
+          <thead>
+            <tr>
+              <th>触发收盘 / 北京时间</th>
+              <th>策略引擎</th>
+              <th>开仓参考</th>
+              <th>止盈目标</th>
+              <th>止损保护</th>
+              <th>净收益风险比</th>
+              <th id="signal-result-label" scope="col">信号结果</th>
+            </tr>
+          </thead>
+          <tbody id="signal-rows"></tbody>
+        </table>
+      </div>
     </section>
-    <footer><span id="execution-label">USDT 线性永续</span><a href="/docs">API 文档 ↗</a></footer>
+
+    <footer>
+      <span id="execution-label">USDT 线性永续</span>
+      <a href="/docs" class="mono">OpenAPI Docs ↗</a>
+    </footer>
   </main>
 </body>
 </html>

@@ -35,10 +35,12 @@ def compression_setup(rows):
     frame = indicators(bars)
     prior_high, prior_low = (float(v[-1]) for v in prior_channel(frame, COMPRESSION_SETUP.lookback))
     previous_atr, threshold = (float(v[-1]) for v in compression_range(frame))
-    close, atr, volume_ratio = (float(frame[key][-1]) for key in ("close", "atr", "volume_ratio"))
-    compressed = previous_atr < threshold
-    crossed = close < prior_low - BREAKOUT_ATR_BUFFER * atr
-    volume_pass = volume_ratio >= COMPRESSION_SETUP.min_volume
+    close, atr = (float(frame[key][-1]) for key in ("close", "atr"))
+    raw_vr = float(frame["volume_ratio"][-1])
+    volume_ratio = raw_vr if np.isfinite(raw_vr) else 0.0
+    compressed = bool(np.isfinite(previous_atr) and np.isfinite(threshold) and previous_atr < threshold)
+    crossed = bool(np.isfinite(prior_low) and np.isfinite(atr) and close < prior_low - BREAKOUT_ATR_BUFFER * atr)
+    volume_pass = bool(np.isfinite(raw_vr) and raw_vr >= COMPRESSION_SETUP.min_volume)
     return {"strategy": COMPRESSION_STRATEGY if compressed and crossed and volume_pass and atr > 0 else None,
             "side": "short", "closed_at": int(frame["times"][-1]), "close": close, "atr": atr,
             "compressed": compressed, "range_cross": crossed, "volume_pass": volume_pass, "volume_ratio": volume_ratio,

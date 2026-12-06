@@ -7,7 +7,7 @@ import pytest
 
 from spot_agent.perpetual_history import MINUTE
 from spot_agent.perpetual_market import now_ms
-from spot_agent.perpetual_monitor import SignalJournal, live_monitors
+from spot_agent.perpetual_monitor import SignalJournal
 from spot_agent.perpetual_outcomes import SignalOutcomes
 from spot_agent.perpetual_trade import TradeAgent, TradeNotice, closed_notice
 from spot_agent.wechat_bridge import Binding, BindingStore, WechatBridge
@@ -23,34 +23,16 @@ def record(**changes):
             "strategy": "channel_breakout", "event": {"setup": {"stop_anchor": 98.0}}} | changes
 
 
-def test_live_service_assigns_a_stable_distinct_child_to_each_simulated_entry(tmp_path, monkeypatch):
+def test_signal_journal_assigns_stable_trade_agent_ids_for_unexpired_entries(tmp_path):
     path = tmp_path / "signals.jsonl"
-    started = asyncio.Queue()
-
-    async def run(worker):
-        started.put_nowait((worker.signal["id"], asyncio.current_task().get_name()))
-        await asyncio.Future()
-
-    monkeypatch.setattr(TradeAgent, "run", run)
-
-    async def children():
-        async with live_monitors(path, ["BTC-USDT-SWAP", "ETH-USDT-SWAP"], on_trade=lambda notice: None) as monitors:
-            journal = monitors["BTC-USDT-SWAP"].journal
-            if not journal.records:
-                journal.append(record())
-                journal.append(record(id="ETH-USDT-SWAP:0:v2", instrument="ETH-USDT-SWAP", side="short"))
-                journal.append(record(id="expired", published_at=T0 + MINUTE - 1))
-            assert not monitors["BTC-USDT-SWAP"].running
-            return dict([await asyncio.wait_for(started.get(), 2) for _ in range(2)])
-
-    async def scenario():
-        before = await children()
-        after = await children()
-        persisted = SignalJournal(path)
-        assert before == after == {r["id"]: r["trade_agent_id"] for r in persisted.records if "trade_agent_id" in r}
-        assert len(set(before.values())) == 2 and "expired" not in before
-
-    asyncio.run(scenario())
+    journal = SignalJournal(path, follow_trades=True)
+    journal.append(record())
+    journal.append(record(id="ETH-USDT-SWAP:0:v2", instrument="ETH-USDT-SWAP", side="short"))
+    journal.append(record(id="expired", published_at=T0 + MINUTE - 1))
+    persisted = SignalJournal(path)
+    assigned = {r["id"]: r["trade_agent_id"] for r in persisted.records if "trade_agent_id" in r}
+    assert set(assigned) == {"BTC-USDT-SWAP:0:v2", "ETH-USDT-SWAP:0:v2"}
+    assert len(set(assigned.values())) == 2 and "expired" not in assigned
 
 
 @pytest.mark.parametrize("side,closes,expected", [
@@ -133,7 +115,7 @@ async def trade_lifecycle(tmp_path, monkeypatch, *, market_touches_stop=False):
     calls = []
 
     class WorkflowMarket:
-        async def candles(self, endpoint, instrument, step, start, end):
+        async def candles(self, endpoint, instrument, step, start, end, *, sparse=False):
             candles = {
                 T0: [T0, 100, 103, 99, 100, 10],
                 T0 + MINUTE: [T0 + MINUTE, 100, 100, 97, 97, 10],
@@ -153,7 +135,7 @@ async def trade_lifecycle(tmp_path, monkeypatch, *, market_touches_stop=False):
                 "ticker_at": now, "mark_at": now, "funding_at": T0 + 60 * MINUTE, "funding_rate": 0}
 
     async def latest_candle(*_, **__):
-        return [[str(v) for v in (T0 + 3 * MINUTE, 97, 97.01, 94 if market_touches_stop else 97, 97, 10, 10, 970, 0)]]
+        return [[T0 + 3 * MINUTE, 97.0, 97.01, 94.0 if market_touches_stop else 97.0, 97.0, 10.0]]
 
     def model_response(request):
         payload = json.loads(request.content)
@@ -171,8 +153,8 @@ async def trade_lifecycle(tmp_path, monkeypatch, *, market_touches_stop=False):
     monkeypatch.setenv("SPOT_LLM_API_KEY", "test-only")
     monkeypatch.setenv("SPOT_LLM_MODEL", "test-model")
     monkeypatch.setattr("spot_agent.perpetual_trade.now_ms", lambda: now)
-    monkeypatch.setattr("spot_agent.perpetual_trade.quote", quote)
-    monkeypatch.setattr("spot_agent.perpetual_trade.public_data", latest_candle)
+    monkeypatch.setattr(TradeAgent, "get_quote", quote)
+    monkeypatch.setattr(TradeAgent, "recent_candles", latest_candle)
 
     journal = SignalJournal(tmp_path / "signals.jsonl")
     journal.append(signal)
@@ -194,3 +176,28 @@ def test_trade_child_revalidates_the_model_alert_and_still_sends_the_close(tmp_p
     assert [msg.text.splitlines()[:2] for msg in notices] == [["trade-life", "失败"] for _ in notices]
     assert all(len(msg.text.splitlines()) == 3 for msg in notices)
     assert "触及止损" in notices[-1].body
+
+
+@pytest.mark.parametrize("event_override", [
+    None,
+    {},
+    {"setup": None},
+    {"setup": {}},
+    {"setup": {"stop_anchor": None}},
+])
+def test_trade_agent_falls_back_to_stop_loss_when_stop_anchor_missing(event_override):
+    from decimal import Decimal
+
+    signal = record(trade_agent_id="trade-no-anchor")
+    if event_override is None:
+        signal.pop("event")
+    else:
+        signal["event"] = event_override
+    agent = TradeAgent(signal, None, None, None, None)
+    assert agent.anchor == Decimal("95")
+    prospect = agent.observe([[T0 + MINUTE, 100, 101, 96, 97, 10]])
+    assert prospect is None
+    assert agent.structure_breaks == 0
+
+    with_anchor = TradeAgent(record(trade_agent_id="trade-with-anchor"), None, None, None, None)
+    assert with_anchor.anchor == Decimal("98.0")

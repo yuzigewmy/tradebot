@@ -111,11 +111,12 @@ class BinancePositionReview(TradeAgent):
 
 
 class BinanceTrade:
-    def __init__(self, signal, state, ledger, sdk, market, rules, notify, mode, model=None):
+    def __init__(self, signal, state, ledger, sdk, market, rules, notify, mode, model=None, *, entry_lock=None):
         self.signal, self.state, self.ledger = signal, state, ledger
         self.sdk, self.market, self.rules, self.notify = sdk, market, rules, notify
-        self.mode, self.model = mode, model
+        self.mode, self.model, self.entry_lock = mode, model, entry_lock
         self.advice = None
+        self.advice_worker = None
         self.symbol = SYMBOLS[signal["instrument"]]
         self.long = signal["side"] == "long"
         digest = hashlib.sha256(signal["id"].encode()).hexdigest()[:23]
@@ -124,10 +125,14 @@ class BinanceTrade:
         self.protections = {leg: f"{self.prefix}-{leg}" for leg in ("stop", "target")}
         self.label = f"币安{' Demo' if mode == 'demo' else '实盘'} {self.symbol} {'做多' if self.long else '做空'}"
 
+    def stop_id(self, rev):
+        if not rev:
+            return self.protections["stop"]
+        suffix = f"-stop-r{rev}"
+        return f"{self.prefix[:36 - len(suffix)]}{suffix}"
+
     def protection_ids(self):
-        rev = self.state.get("stop_rev")
-        stop_id = f"{self.prefix}-stop-r{rev}" if rev else self.protections["stop"]
-        return {"stop": stop_id, "target": self.protections["target"]}
+        return {"stop": self.stop_id(self.state.get("stop_rev")), "target": self.protections["target"]}
 
     def save(self, **fields):
         self.state.update(fields)
@@ -156,6 +161,7 @@ class BinanceTrade:
             with suppress(asyncio.CancelledError):
                 await self.advice
             self.advice = None
+            self.advice_worker = None
 
     async def track(self):
         while True:
@@ -166,9 +172,10 @@ class BinanceTrade:
             except (BinanceError, MarketError, aiohttp.ClientError, TimeoutError) as exc:
                 reason = str(exc) if isinstance(exc, (BinanceError, MarketError)) else type(exc).__name__
                 if reason != self.state.get("last_error"):
+                    err_seq = self.state.get("error_seq", 0) + 1
                     log.warning("币安子 agent %s 待核对（%s）", self.signal["trade_agent_id"], reason)
-                    self.notice("order_check", "失败", f"订单状态待核对（{reason}），按原订单编号继续查询。")
-                    self.save(last_error=reason)
+                    self.notice(f"order_check_{err_seq}", "失败", f"订单状态待核对（{reason}），按原订单编号继续查询。")
+                    self.save(last_error=reason, error_seq=err_seq)
                 delay = (exc.retry_after or 2) if isinstance(exc, BinanceError) else 2
             await asyncio.sleep(delay)
 
@@ -203,7 +210,8 @@ class BinanceTrade:
         stop, liquidation = d(self.state.get("active_stop", self.signal["stop_loss"])), d(position["liquidationPrice"])
         if liquidation > 0 and (stop <= liquidation if self.long else stop >= liquidation):
             return await self.close_position(abs(position_qty), "实际强平价已越过计划止损")
-        await self.protect(position, abs(position_qty))
+        if not await self.protect(position, abs(position_qty)):
+            return
         if self.state.get("protected") and not self.state.get("close_reason"):
             await self.maybe_trail_stop(position, abs(position_qty))
         if (self.state.get("protected") and not self.state.get("close_reason")
@@ -211,9 +219,18 @@ class BinanceTrade:
             record = self.signal | {"entry": float(position["entryPrice"]), "published_at": order["updateTime"],
                                     "execution_label": self.label}
             worker = BinancePositionReview(record, None, self.market, self.model, self.notify)
+            if "active_stop" in self.state:
+                worker.stop = d(self.state["active_stop"])
+            self.advice_worker = worker
             self.advice = asyncio.create_task(worker.run(), name=self.signal["trade_agent_id"] + "-review")
 
     async def submit_entry(self):
+        if self.entry_lock is None:
+            return await self._submit_entry()
+        async with self.entry_lock:
+            return await self._submit_entry()
+
+    async def _submit_entry(self):
         if self.market.now() >= self.signal["expires_at"]:
             return self.finish({"status": "entry_expired"}, "失败", "已过入场窗口。")
         reference = d(self.signal["entry"])
@@ -232,7 +249,8 @@ class BinanceTrade:
                 raise
             return self.finish({"status": "entry_rejected"}, "失败", f"下单前核验失败（{exc}）。")
         quote = await self.market.quote(self.signal["instrument"])
-        ask, last, mark = (d(quote[key]) for key in ("ask", "last", "mark"))
+        bid, ask, last, mark = (d(quote[key]) for key in ("bid", "ask", "last", "mark"))
+        entry_px = ask if self.long else bid
         low, high = sorted((d(self.signal["stop_loss"]), d(self.signal["take_profit"])))
         size_price = max(reference, ask, mark)
         quantity = self.rules.quantity(mark, notional_budget, sizing_price=size_price)
@@ -240,26 +258,102 @@ class BinanceTrade:
         remaining = min(5000, self.signal["expires_at"] - now - 800)
         if remaining <= 0:
             return self.finish({"status": "entry_expired"}, "失败", "剩余入场时间不足以提交订单。")
+        offset = max(0, getattr(self.market, "offset", 0))
+        recv_window = min(5000, remaining + offset)
         if quantity is None:
             return self.finish({"status": "entry_rejected"}, "失败",
                                f"{margin_budget:f} USDT 保证金预算对应的仓位不符合币安数量或最小名义额限制。")
-        if not low < last < high:
-            return self.finish({"status": "entry_unfilled"}, "失败", "币安最新成交价已越过退出价位。")
+        if not (low < last < high and low < entry_px < high):
+            return self.finish({"status": "entry_unfilled"}, "失败", "币安最新成交价或盘口已越过退出价位。")
         self.save(entry_sent=now, margin_budget=f"{margin_budget:f}")
         try:
-            order = await self.sdk.call("enter", self.symbol, self.long, quantity, self.entry_id, remaining)
+            order = await self.sdk.call("enter", self.symbol, self.long, quantity, self.entry_id, recv_window)
         except BinanceError as exc:
             if exc.unknown:
+                raise
+            if exc.retry_after is not None:
+                self.state.pop("entry_sent", None)
+                self.ledger.save(self.signal["id"], self.state)
                 raise
             return self.finish({"status": "entry_rejected"}, "失败", f"币安拒绝开仓（{exc}）。")
         self.save(entry=order)
         return await self.step()
 
+    def clear_pending_stop(self, *, drop_stop_bracket=False):
+        self.state.pop("pending_stop", None)
+        if drop_stop_bracket and "stop" in self.state.get("brackets", {}):
+            brackets = dict(self.state["brackets"])
+            brackets.pop("stop", None)
+            self.state["brackets"] = brackets
+        self.ledger.save(self.signal["id"], self.state)
+
+    def commit_stop(self, pending, *, mark=None, announce=True):
+        rev = pending["rev"]
+        desired = d(pending["price"])
+        brackets = self.state.get("brackets", {}) | {"stop": now_ms()}
+        self.state.pop("pending_stop", None)
+        self.save(stop_rev=rev, active_stop=float(desired), brackets=brackets)
+        if self.advice_worker is not None:
+            self.advice_worker.stop = desired
+        if announce:
+            verb = "上移" if self.long else "下移"
+            mark_text = f"（当前标记价 {mark:f}）" if mark is not None else ""
+            self.notice(f"trail_{rev}", "成功", f"止损已{verb}至 {desired:f} USDT 锁定保护{mark_text}。")
+
+    async def place_pending_stop(self, quantity, mark):
+        pending = self.state["pending_stop"]
+        desired = d(pending["price"])
+        pending = pending | {"sent_at": now_ms()}
+        self.save(pending_stop=pending)
+        try:
+            order = await self.sdk.call("protect", self.symbol, self.long, desired, "stop", pending["id"])
+        except BinanceError as exc:
+            if exc.unknown:
+                raise
+            if exc.retry_after is not None:
+                self.save(pending_stop=pending | {"sent_at": None})
+                raise
+            if exc.code == -4116:
+                existing = await self.sdk.call("algo", pending["id"])
+                if existing is not None:
+                    self.commit_stop(pending, mark=mark, announce=existing["algoStatus"] == "NEW")
+                    return existing["algoStatus"] == "NEW"
+                raise BinanceError("移动止损单号已存在，等待币安状态同步", code=-4116, unknown=True) from None
+            latest_pos = await self.sdk.call("position", self.symbol)
+            if latest_pos is None:
+                self.clear_pending_stop(drop_stop_bracket=True)
+                return False
+            await self.close_position(abs(d(latest_pos["positionAmt"])), f"移动止损挂单被拒绝（{exc}）")
+            return False
+        self.commit_stop(pending, mark=mark, announce=order["algoStatus"] == "NEW")
+        return order["algoStatus"] == "NEW"
+
+    async def recover_pending_stop(self, position, quantity):
+        pending = self.state.get("pending_stop")
+        if not pending:
+            return True
+        new_order = await self.sdk.call("algo", pending["id"])
+        mark = d(position["markPrice"]) if position.get("markPrice") else None
+        if new_order is not None:
+            self.commit_stop(pending, mark=mark, announce=new_order["algoStatus"] == "NEW")
+            return True
+        sent_at = pending.get("sent_at")
+        if sent_at is not None and now_ms() - sent_at < 6000:
+            return False
+        old_order = await self.sdk.call("algo", self.protection_ids()["stop"])
+        if old_order is not None and old_order["algoStatus"] in {"NEW", "TRIGGERING", "TRIGGERED", "FINISHED"}:
+            self.clear_pending_stop()
+            return True
+        return await self.place_pending_stop(quantity, mark)
+
     async def protect(self, position, quantity):
+        if not await self.recover_pending_stop(position, quantity):
+            return False
         assigned = self.state.get("brackets", {})
         for leg, client_id in self.protection_ids().items():
             previous = assigned.get(leg)
             if previous is None:
+                prior_brackets = assigned
                 assigned = assigned | {leg: now_ms()}
                 self.save(brackets=assigned)
                 trigger = d(self.state.get("active_stop", self.signal["stop_loss"]) if leg == "stop" else self.signal["take_profit"])
@@ -268,22 +362,60 @@ class BinanceTrade:
                 except BinanceError as exc:
                     if exc.unknown:
                         raise
-                    return await self.close_position(quantity, f"{('止损' if leg == 'stop' else '止盈')}挂单被拒绝（{exc}）")
+                    assigned = prior_brackets
+                    self.save(brackets=assigned)
+                    if exc.retry_after is not None:
+                        raise
+                    await self.close_position(quantity, f"{('止损' if leg == 'stop' else '止盈')}挂单被拒绝（{exc}）")
+                    return False
             else:
                 order = await self.sdk.call("algo", client_id)
+            if order is None and previous is not None and now_ms() - previous < 6000:
+                return False
+            if order is None and not self.state.get("protected") and not self.state.get(f"{leg}_retried"):
+                latest_pos = await self.sdk.call("position", self.symbol)
+                if latest_pos is None:
+                    return False
+                prior_brackets = assigned
+                assigned = assigned | {leg: now_ms()}
+                self.save(**{f"{leg}_retried": True, "brackets": assigned})
+                trigger = d(self.state.get("active_stop", self.signal["stop_loss"]) if leg == "stop" else self.signal["take_profit"])
+                try:
+                    order = await self.sdk.call("protect", self.symbol, self.long, trigger, leg, client_id)
+                except BinanceError as exc:
+                    if exc.unknown:
+                        raise
+                    if exc.retry_after is not None:
+                        assigned = prior_brackets
+                        self.state.pop(f"{leg}_retried", None)
+                        self.save(brackets=assigned)
+                        raise
+                    if exc.code == -4116:
+                        order = await self.sdk.call("algo", client_id)
+                        if order is None:
+                            raise BinanceError(f"{('止损' if leg == 'stop' else '止盈')}单号已存在，等待币安状态同步",
+                                               code=-4116, unknown=True) from None
+                    else:
+                        await self.close_position(abs(d(latest_pos["positionAmt"])),
+                                                  f"{('止损' if leg == 'stop' else '止盈')}挂单被拒绝（{exc}）")
+                        return False
             if order is not None and order["algoStatus"] in {"TRIGGERING", "TRIGGERED"}:
                 if self.market.now() - order["updateTime"] < 5000:
-                    return
-            if order is None and previous is not None and now_ms() - previous < 6000:
-                return
+                    return False
             if order is None or order["algoStatus"] != "NEW":
-                return await self.close_position(quantity, f"{('止损' if leg == 'stop' else '止盈')}单已结束或无法核实，仍有剩余仓位")
+                latest_pos = await self.sdk.call("position", self.symbol)
+                if latest_pos is None:
+                    return False
+                await self.close_position(abs(d(latest_pos["positionAmt"])),
+                                          f"{('止损' if leg == 'stop' else '止盈')}单已结束或无法核实，仍有剩余仓位")
+                return False
         if not self.state.get("protected"):
             budget = self.state.get("margin_budget")
             sizing = f"保证金预算 {budget} USDT。" if budget is not None else ""
             self.notice("protected", "成功", f"实际开仓均价 {position['entryPrice']} USDT，数量 {quantity}。{sizing}"
                         f"止盈 {self.signal['take_profit']}，止损 {self.signal['stop_loss']}，保护单均已挂好。")
             self.save(protected=True, active_stop=float(self.signal["stop_loss"]), best_price=float(position["entryPrice"]))
+        return True
 
     async def maybe_trail_stop(self, position, quantity):
         be_r = self.signal.get("breakeven_r", 0)
@@ -315,20 +447,18 @@ class BinanceTrade:
         min_step = max(self.rules.tick, atr * Decimal("0.15"))
         if sign * (desired - cur_stop) < min_step or sign * (mark - desired) <= min_step:
             return
+        quote = await self.market.quote(self.signal["instrument"])
+        if sign * (d(quote["last"]) - desired) <= min_step:
+            return
         old_id = self.protection_ids()["stop"]
-        await self.sdk.call("cancel", old_id)
+        existing = await self.sdk.call("algo", old_id)
+        if existing is None or existing["algoStatus"] != "NEW":
+            return
         rev = self.state.get("stop_rev", 0) + 1
-        new_id = f"{self.prefix}-stop-r{rev}"
-        brackets = self.state.get("brackets", {}) | {"stop": now_ms()}
-        self.save(stop_rev=rev, active_stop=float(desired), brackets=brackets)
-        try:
-            await self.sdk.call("protect", self.symbol, self.long, desired, "stop", new_id)
-        except BinanceError as exc:
-            if exc.unknown:
-                raise
-            return await self.close_position(quantity, f"移动止损挂单被拒绝（{exc}）")
-        verb = "上移" if self.long else "下移"
-        self.notice(f"trail_{rev}", "成功", f"止损已{verb}至 {desired:f} USDT 锁定保护（当前标记价 {mark:f}）。")
+        new_id = self.stop_id(rev)
+        self.save(pending_stop={"rev": rev, "price": float(desired), "id": new_id, "sent_at": None})
+        await self.sdk.call("cancel", old_id)
+        await self.place_pending_stop(quantity, mark)
 
     async def close_position(self, quantity, reason):
         await self.stop_advice()
@@ -337,7 +467,7 @@ class BinanceTrade:
             if reason != "到达策略持仓截止时间":
                 self.notice("protection_issue", "失败", f"{reason}，执行只减仓退出。")
         attempt = self.state.get("exit_attempt", 0)
-        if attempt:
+        if attempt and "exit_sent" in self.state:
             previous = await self.sdk.call("order", self.symbol, f"{self.prefix}-exit-{attempt}")
             if previous is None and now_ms() - self.state["exit_sent"] < 6500:
                 return
@@ -353,6 +483,10 @@ class BinanceTrade:
                 for leg, client_id in self.protection_ids().items():
                     if leg in self.state.get("brackets", {}):
                         await self.sdk.call("cancel", client_id)
+                if pending := self.state.get("pending_stop"):
+                    await self.sdk.call("cancel", pending["id"])
+                self.state.pop("exit_sent", None)
+                self.ledger.save(self.signal["id"], self.state)
             raise
 
     async def settle(self, order, quantity):
@@ -367,12 +501,15 @@ class BinanceTrade:
         if sum(d(fill["qty"]) for fill in closes) != quantity:
             return
         triggered = {}
-        for leg, client_id in self.protection_ids().items():
-            if leg not in self.state.get("brackets", {}):
-                continue
+        checks = [(leg, client_id, self.state.get("brackets", {}).get(leg))
+                  for leg, client_id in self.protection_ids().items()
+                  if leg in self.state.get("brackets", {})]
+        if pending := self.state.get("pending_stop"):
+            checks.append(("stop", pending["id"], pending.get("sent_at")))
+        for leg, client_id, sent_at in checks:
             algo = await self.sdk.call("algo", client_id)
             if algo is None:
-                if now_ms() - self.state["brackets"][leg] < 6000:
+                if sent_at is not None and now_ms() - sent_at < 6000:
                     return
             else:
                 if algo["algoStatus"] in {"TRIGGERING", "TRIGGERED"}:
@@ -392,7 +529,7 @@ class BinanceTrade:
             fees[asset] = fees.get(asset, Decimal(0)) + d(fill["commission"])
         pnl -= fees.pop("USDT", Decimal(0))
         if self.signal["verified_quote"]["funding_at"] <= ended:
-            income = await self.sdk.call("funding", self.symbol, start, ended)
+            income = await self.sdk.call("funding", self.symbol, opened_at, ended + 2000)
             pnl += sum(d(item["income"]) for item in income if item["asset"] == "USDT")
         extra = "，另收 " + "、".join(f"{value:f} {asset}" for asset, value in fees.items()) if fees else ""
         last = max(closes, key=lambda fill: fill["time"])
@@ -408,11 +545,13 @@ class BinanceExecutor:
     def __init__(self, settings, market, rules, ledger, notify, model):
         self.settings, self.market, self.rules, self.ledger, self.notify = settings, market, rules, ledger, notify
         self.model = model
+        self.entry_lock = asyncio.Lock()
         self.tasks = set()
 
     def start(self, signal, state):
         trade = BinanceTrade(signal, state, self.ledger, BinanceFutures(self.settings), self.market,
-                             self.rules[signal["instrument"]], self.notify, self.settings.mode, self.model)
+                             self.rules[signal["instrument"]], self.notify, self.settings.mode, self.model,
+                             entry_lock=self.entry_lock)
         task = asyncio.create_task(trade.run(), name=signal["trade_agent_id"])
         self.tasks.add(task)
         task.add_done_callback(self.done)

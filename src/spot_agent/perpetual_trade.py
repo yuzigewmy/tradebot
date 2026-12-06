@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .agent import AgentError, astream_response, model_configured, response_text, responses_config
 from .perpetual_history import MINUTE, SECOND
-from .perpetual_market import MarketError, now_ms, parse_candle, public_data, quote
+from .perpetual_market import MarketError, now_ms
 from .perpetual_outcomes import entry_second
 from .perpetual_paper import FEE_RATE, SLIPPAGE, d
 from .perpetual_strategy import SKILL_PATH, quote_issue
@@ -90,7 +90,8 @@ class TradeAgent:
         self.entry, self.stop, self.target = (d(signal[key]) for key in ("entry", "stop_loss", "take_profit"))
         self.entry_at, self.cutoff = entry_second(signal), signal.get("exit_at")
         self.risk = abs(self.entry - self.stop)
-        self.anchor = d(signal["event"]["setup"]["stop_anchor"])
+        raw_anchor = ((signal.get("event") or {}).get("setup") or {}).get("stop_anchor")
+        self.anchor = self.stop if raw_anchor is None else d(raw_anchor)
         self.peak, self.structure_breaks = d(0), 0
         self.recent = deque(maxlen=5)
         self.notified = set()
@@ -116,6 +117,8 @@ class TradeAgent:
         return prospect
 
     def decision(self, price, closed_at):
+        if self.risk <= 0:
+            return
         move = self.sign * (price - self.entry)
         if self.peak >= self.risk and self.peak - move >= self.risk / 2 and close_return(self.entry, price, self.sign) > 0:
             return EarlyExit("early_take_profit", closed_at, float(price))
@@ -144,11 +147,10 @@ class TradeAgent:
         return now_ms()
 
     async def get_quote(self):
-        return await quote(self.market, self.instrument)
+        raise NotImplementedError("仅支持币安永续行情")
 
     async def recent_candles(self):
-        rows = await public_data(self.market, "market/candles", instId=self.instrument, bar="1m", limit=2)
-        return [parse_candle(row)[0] for row in rows]
+        raise NotImplementedError("仅支持币安永续行情")
 
     async def advise(self, prospect):
         expires = prospect.closed_at + MINUTE if self.cutoff is None else min(prospect.closed_at + MINUTE, self.cutoff)

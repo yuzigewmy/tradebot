@@ -24,7 +24,6 @@ from .binance_sdk import BinanceSettings
 from .contracts import AnalyzeInput, ImportInput, InsightInput, PortfolioInput
 from .market import MarketFrame
 from .perpetual_api import INSTRUMENTS, Instrument, MonitorOptions, router as perpetual_router
-from .perpetual_monitor import live_monitors
 from .service import ROOT, analyze, assemble, import_analysis, load_report
 from .wechat_api import router as wechat_router
 from .wechat_bridge import BindingStore, WechatBridge
@@ -35,7 +34,8 @@ from .web_auth import (
     WebAuthConfig,
     authenticated_session,
     default_user_store_path,
-    is_account_path,
+    is_admin_only_request,
+    is_api_path,
     is_public_path,
     login_redirect_url,
     router as auth_router,
@@ -47,16 +47,17 @@ async def lifespan(app):
     autostart = (TypeAdapter(dict[Instrument, MonitorOptions]).validate_json(os.getenv("SPOT_AUTOSTART_MONITORS", "{}"))
                  if binance.mode == "off" else {})
 
+    bridge = None
+
     def forward_signal(signal):
-        bridge.publish(signal)
+        if bridge is not None:
+            bridge.publish(signal)
 
     def forward_trade(notice):
-        bridge.publish_trade(notice)
+        if bridge is not None:
+            bridge.publish_trade(notice)
 
-    if binance.mode == "off":
-        runtime = live_monitors(ROOT / "data" / "perpetual-signals.jsonl", INSTRUMENTS, forward_signal, on_trade=forward_trade)
-    else:
-        runtime = binance_monitors(ROOT / "data", binance, forward_signal, forward_trade)
+    runtime = binance_monitors(ROOT / "data", binance, forward_signal, forward_trade)
     async with httpx.AsyncClient() as wechat_client, runtime as monitors:
         user_store = UserStore(default_user_store_path())
         research = WechatResearch(monitors, monitors[INSTRUMENTS[0]].model_client, user_store=user_store)
@@ -98,7 +99,7 @@ async def local_origin(request: Request, call_next):
     if config.enabled and not is_public_path(request.url.path):
         session = authenticated_session(request, config)
         if session is None:
-            if request.url.path.startswith("/api/"):
+            if is_api_path(request.url.path):
                 response = JSONResponse({"error": {"code": "UNAUTHORIZED", "message": "请先登录加密研究台。"}}, status_code=401)
             else:
                 response = RedirectResponse(url=login_redirect_url(request), status_code=302)
@@ -106,9 +107,9 @@ async def local_origin(request: Request, call_next):
             response.headers["X-Content-Type-Options"] = "nosniff"
             response.headers["X-Frame-Options"] = "DENY"
             return response
-        if not session.is_admin and is_account_path(request.url.path):
-            if request.url.path.startswith("/api/"):
-                response = JSONResponse({"error": {"code": "FORBIDDEN", "message": "仅管理员账号可访问账户页面。"}}, status_code=403)
+        if not session.is_admin and is_admin_only_request(request.url.path, request.method):
+            if is_api_path(request.url.path):
+                response = JSONResponse({"error": {"code": "FORBIDDEN", "message": "仅管理员账号可访问该接口或管理功能。"}}, status_code=403)
             else:
                 response = RedirectResponse(url="/", status_code=302)
             response.headers["Cache-Control"] = "no-store"

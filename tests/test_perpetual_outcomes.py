@@ -19,14 +19,16 @@ def signal(**changes):
 class Tape:
     def __init__(self, trades):
         self.trades = trades
+        self.calls = []
 
-    async def candles(self, endpoint, instrument, step, start, end):
+    async def candles(self, endpoint, instrument, step, start, end, *, sparse=False):
+        self.calls.append((endpoint, instrument, step, start, end, sparse))
         rows = []
         for at in range(start, end, step):
             prices = [price for ts, _, price in self.trades if at <= ts < at + step]
             if prices:
                 rows.append([at, prices[0], max(prices), min(prices), prices[-1], len(prices)])
-            else:
+            elif not sparse:
                 rows.append([at, 100, 100, 100, 100, 0])
         return rows
 
@@ -81,3 +83,14 @@ def test_signal_cannot_enter_on_rounded_expiry_boundary(tmp_path):
     tracker = SignalOutcomes(Tape([(MINUTE, 1, 89)]), journal)
     asyncio.run(tracker.update(record, 2 * MINUTE))
     assert journal.outcomes[record["id"]] == {"status": "entry_expired"}
+
+
+def test_signal_outcomes_requests_sparse_second_candles(tmp_path):
+    journal = SignalJournal(tmp_path / "signals.jsonl")
+    record = signal()
+    journal.append(record)
+    tape = Tape([(15_200, 1, 89)])
+    tracker = SignalOutcomes(tape, journal)
+    asyncio.run(tracker.update(record, MINUTE))
+    assert journal.outcomes[record["id"]]["status"] == "take_profit"
+    assert [(step, sparse) for _, _, step, _, _, sparse in tape.calls] == [(MINUTE, False), (SECOND, True)]

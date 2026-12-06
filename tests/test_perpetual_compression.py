@@ -52,7 +52,7 @@ def test_eth_compression_waits_one_minute_checks_depth_and_publishes_followable_
         now += round(delay * 1000)
 
     monkeypatch.setattr("spot_agent.perpetual_monitor.now_ms", lambda: now)
-    monkeypatch.setattr("spot_agent.perpetual_monitor.quote", market_quote)
+    monkeypatch.setattr(PerpetualMonitor, "get_quote", market_quote)
     monkeypatch.setattr("spot_agent.perpetual_monitor.asyncio.sleep", sleep)
 
     async def run():
