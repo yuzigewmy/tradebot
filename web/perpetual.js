@@ -58,6 +58,15 @@ function metric(label, value) {
   return group;
 }
 
+function chartColor(token) {
+  const canvas = document.createElement("canvas");
+  const context = canvas.getContext("2d");
+  context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(token).trim();
+  context.fillRect(0, 0, 1, 1);
+  const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+  return `rgb(${r},${g},${b})`;
+}
+
 async function request(path = "", body) {
   const response = await fetch(`/api/perpetual/${$("#instrument").value}${path}`, body === undefined ? {cache: "no-store"} : {method: "POST", cache: "no-store", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const data = await response.json();
@@ -116,24 +125,42 @@ function renderChart() {
     return;
   }
   const last = series.closed.at(-1);
-  const key = JSON.stringify([snapshot.instrument, snapshot.status, period, last, series.current]);
+  const theme = document.documentElement.dataset.theme || "dark";
+  const key = JSON.stringify([theme, snapshot.instrument, snapshot.status, period, last, series.current]);
   if (key === chartKey) return;
   chartKey = key;
   const priceStatus = snapshot.status !== "online" ? "上次收盘" : series.current ? "形成中" : "收盘";
   const candlePrice = snapshot.status === "online" && series.current ? series.current[4] : last[4];
   $("#chart-time").textContent = `${periodNames[period]} · ${priceStatus} ${price(candlePrice)} USDT`;
+  const colors = {
+    bg: chartColor("--well"),
+    muted: chartColor("--muted"),
+    line: chartColor("--line"),
+    positive: chartColor("--positive"),
+    negative: chartColor("--negative"),
+  };
   const candle = (rows, colorUp, colorDown, name) => ({
-    type: "candlestick", name, x: rows.map((r) => new Date(r[0]).toISOString()),
-    open: rows.map((r) => r[1]), high: rows.map((r) => r[2]), low: rows.map((r) => r[3]), close: rows.map((r) => r[4]),
-    increasing: {line: {color: colorUp}}, decreasing: {line: {color: colorDown}},
+    type: "candlestick",
+    name,
+    x: rows.map((r) => new Date(r[0]).toISOString()),
+    open: rows.map((r) => r[1]),
+    high: rows.map((r) => r[2]),
+    low: rows.map((r) => r[3]),
+    close: rows.map((r) => r[4]),
+    increasing: {line: {color: colorUp, width: 1.15}, fillcolor: colorUp},
+    decreasing: {line: {color: colorDown, width: 1.15}, fillcolor: colorDown},
   });
-  const traces = [candle(series.closed, "#24765e", "#ab3833", "已收盘")];
-  if (series.current && snapshot.status === "online") traces.push(candle([series.current], "#64748b", "#64748b", "形成中"));
+  const traces = [candle(series.closed, colors.positive, colors.negative, "已收盘")];
+  if (series.current && snapshot.status === "online") traces.push(candle([series.current], colors.muted, colors.muted, "形成中"));
   Plotly.react("swap-chart", traces, {
-    paper_bgcolor: "white", plot_bgcolor: "white", showlegend: false, dragmode: "pan",
-    margin: {l: 2, r: 72, t: 14, b: 25}, font: {size: 11},
-    xaxis: {type: "date", rangeslider: {visible: false}, tickformat: "%m-%d %H:%M", showgrid: false},
-    yaxis: {side: "right", gridcolor: "#ececef", tickformat: ",.1f"},
+    paper_bgcolor: colors.bg,
+    plot_bgcolor: colors.bg,
+    showlegend: false,
+    dragmode: "pan",
+    margin: {l: 6, r: 72, t: 16, b: 26},
+    font: {family: '"JetBrains Mono", "SFMono-Regular", Consolas, monospace', size: 10.5, color: colors.muted},
+    xaxis: {type: "date", rangeslider: {visible: false}, tickformat: "%m-%d %H:%M", showgrid: false, zeroline: false, tickfont: {color: colors.muted}},
+    yaxis: {side: "right", gridcolor: colors.line, zeroline: false, tickformat: ",.2f", tickfont: {color: colors.muted}},
     uirevision: `${snapshot.instrument}:${period}`,
   }, {responsive: true, displayModeBar: false, scrollZoom: true});
 }
@@ -159,118 +186,165 @@ function renderEvidence(fixedSignal) {
     const values = evaluation.context[tf];
     const row = node("div");
     row.className = "cycle-row";
-    row.append(node("strong", periodNames[tf]), node("span", `${sides[values.bias]} · RSI ${values.rsi.toFixed(1)}`), node("small", `ADX ${values.adx.toFixed(1)}`));
+    row.append(node("strong", periodNames[tf]), node("span", sides[values.bias]), node("small", `ADX ${values.adx.toFixed(1)} · RSI ${values.rsi.toFixed(0)}`));
     return row;
   }) : []));
-  const setupInfo = $("#setup-info");
-  setupInfo.hidden = !setup;
-  if (setup && (dual || macro || autoRegime || dedicated) && setup.engines) {
-    const rows = [];
-    if (autoRegime && setup.regime) {
-      const r = setup.regime;
-      rows.push(metric(`市场状态判定 · 4H ${clock(r.evaluated_at)} 北京`,
-        `${r.label} · 1D ADX ${r.d1_adx}（≥25） · 4H ADX ${r.h4_adx}（≥22） · 1D/4H ${r.aligned ? "同向" : "分歧"} · 当前 ${r.active_risk_percent}%风险×${r.active_leverage}倍`));
-    }
-    rows.push(...setup.engines.map((item) => {
-      const trend = item.trend_pass ? "通过" : "等待";
-      if (item.engine === "s4_pullback") {
-        const pb = item.pullback_pass ? "通过" : "等待";
-        const trig = item.trigger_pass ? "通过" : "等待";
-        return metric(`${item.label} · 1H ${clock(item.closed_at)} 北京`,
-          `4H趋势 ${trend} · RSI回调 ${pb} · 复位触发 ${trig}（RSI ${item.rsi ?? "—"}）`);
-      }
+  const checks = $("#setup-info");
+  checks.hidden = !(dedicated || autoRegime || dual || macro || btc || compression) || !setup;
+  if ((dedicated || macro) && setup?.engines) {
+    checks.replaceChildren(...setup.engines.map((item) => {
       if (item.engine === "m7_4h_squeeze") {
-        const state = item.squeeze_now ? "压缩蓄势中" : item.squeeze_released ? "已释放突破" : "常规波动";
-        return metric(`${item.label} · 4H ${clock(item.closed_at)} 北京`,
-          `状态 ${state} · 方向 ${sides[item.side]} · 触发 ${item.active ? "通过" : "等待"}`);
+        return metric(`${item.label}（${sides[item.side]}）`, [
+          item.squeeze_now ? "BB压缩中" : item.squeeze_released ? "压缩刚释放" : "无近期压缩",
+          item.active ? "已触发突破" : "等待上下轨突破",
+          item.active ? "通过" : "未齐",
+        ].join(" · "));
       }
-      if (item.engine === "m3_4h_supertrend" || item.engine === "m7_4h_st14_38" || item.engine === "m4_1d_st30") {
-        const flip = item.flip_pass ? "已翻向" : "等待翻向";
-        const tfLbl = item.timeframe === "1d" ? "1D" : "4H";
-        return metric(`${item.label} · ${tfLbl} ${clock(item.closed_at)} 北京`,
-          `趋势 ${trend} · 超趋势 ${flip}（方向 ${item.st_dir > 0 ? "多" : item.st_dir < 0 ? "空" : "—"}）`);
+      if (item.engine === "m7_4h_st14_38" || item.engine === "m3_4h_supertrend") {
+        return metric(`${item.label}（${sides[item.side]}）`, [
+          item.trend_pass ? "1D均线顺势" : "1D方向未立",
+          item.flip_pass ? "4H超趋势刚共振翻转" : `4H超趋势${item.st_dir === 1 ? "多头延续" : item.st_dir === -1 ? "空头延续" : "待定"}`,
+          item.active ? "通过" : "未齐",
+        ].join(" · "));
       }
-      if (item.engine === "m5_1d_donchian" || item.engine === "m2_1d_donchian20") {
-        const brk = item.breakout_pass ? "已突破" : "等待突破";
-        const days = item.engine === "m2_1d_donchian20" ? "20日" : "14日";
-        return metric(`${item.label} · 1D ${clock(item.closed_at)} 北京`,
-          `1D EMA50 ${trend} · ${days}通道 ${brk}（${item.don_low != null ? price(item.don_low) : "—"} ~ ${item.don_high != null ? price(item.don_high) : "—"}）`);
+      if (item.engine === "m4_1d_st30") {
+        return metric(`${item.label}（${sides[item.side]}）`, [
+          item.flip_pass ? "1D超趋势刚翻转" : `1D超趋势${item.st_dir === 1 ? "多头延续" : item.st_dir === -1 ? "空头延续" : "待定"}`,
+          item.active ? "日线收盘触发" : "等待日线收盘翻转",
+        ].join(" · "));
       }
-      const brk = item.breakout_pass ? "通过" : "等待";
-      const vol = item.volume_pass ? "通过" : "等待";
-      return metric(`${item.label} · 1H ${clock(item.closed_at)} 北京`,
-        `4H趋势 ${trend} · 通道突破 ${brk} · 量能 ${vol}（${item.volume_ratio}×）`);
+      const range = item.don_low != null && item.don_high != null ? `区间 ${price(item.don_low)}~${price(item.don_high)}` : "等待日线";
+      return metric(`${item.label}（${sides[item.side]}）`, [
+        item.trend_pass ? "1D均线顺势" : "1D方向未立",
+        item.breakout_pass ? "突破前N日极值" : range,
+        item.active ? "日线收盘触发" : "等待日线收盘",
+      ].join(" · "));
     }));
-    setupInfo.replaceChildren(...rows);
-  } else if (setup && btc) {
-    setupInfo.replaceChildren(...setup.legs.map((leg) => {
-      const trend = leg.trend_pass ? "通过" : "等待";
-      const cross = leg.range_cross ? "通过" : "等待";
-      const volume = leg.volume_pass ? "通过" : "等待";
-      return metric(`${periodNames[leg.timeframe]} ${sides[leg.side]} · ${clock(leg.closed_at)} 北京`,
-        `趋势 ${trend} · 穿越 ${cross} · 量能 ${volume}（${leg.volume_ratio.toFixed(2)}×）`);
+  } else if (autoRegime && setup?.regime) {
+    const r = setup.regime;
+    const regimeMetric = metric("市场状态识别（1D + 4H）", [
+      r.label, `1D ${sides[r.d1_side]} (ADX ${r.d1_adx.toFixed(1)})`, `4H ${sides[r.h4_side]} (ADX ${r.h4_adx.toFixed(1)})`,
+      `当前档位 ${r.active_risk_percent}%风险 × ${r.active_leverage}×`,
+    ].join(" · "));
+    const engineItems = (setup.engines || []).map((item) => {
+      if (item.engine === "s4_pullback") {
+        return metric(`[S10] ${item.label}`, [item.trend_pass ? "4H强趋势" : "4H弱", item.pullback_pass ? "RSI已复位" : "未回踩", item.trigger_pass ? "突破触发" : "待触发"].join(" · "));
+      }
+      if (item.engine === "s3_keltner") {
+        return metric(`[S10] ${item.label}`, [item.trend_pass ? "4H强趋势" : "4H弱", item.breakout_pass ? "破KC轨" : "轨内", item.volume_pass ? `量比${item.volume_ratio.toFixed(2)}` : "量弱"].join(" · "));
+      }
+      if (item.engine === "m3_4h_supertrend") {
+        return metric(`[A1] ${item.label}`, [item.trend_pass ? "1D顺势" : "1D未立", item.flip_pass ? "4H超趋势刚翻转" : "未翻转", item.active ? "通过" : "等待"].join(" · "));
+      }
+      return metric(`[A1] ${item.label}`, [item.trend_pass ? "1D顺势" : "1D未立", item.breakout_pass ? "破14日极值" : "区间内", item.active ? "通过" : "等待"].join(" · "));
+    });
+    checks.replaceChildren(regimeMetric, ...engineItems);
+  } else if (dual && setup?.engines) {
+    checks.replaceChildren(...setup.engines.map((item) => {
+      if (item.engine === "s4_pullback") {
+        return metric(`${item.label}（${sides[item.side]}）`, [
+          item.trend_pass ? `4H趋势达标 (ADX ${setup.h4_adx.toFixed(1)})` : `4H趋势偏弱 (ADX ${setup.h4_adx.toFixed(1)})`,
+          item.pullback_pass ? "RSI回踩蓄力完成" : "等待RSI回踩",
+          item.trigger_pass ? "突破前高/低触发" : "未触发重拾趋势",
+          item.active ? "通过" : "未齐",
+        ].join(" · "));
+      }
+      return metric(`${item.label}（${sides[item.side]}）`, [
+        item.trend_pass ? "4H趋势达标" : "4H趋势偏弱",
+        item.breakout_pass ? "突破Keltner通道" : "未破通道上下轨",
+        item.volume_pass ? `放量 ${item.volume_ratio.toFixed(2)}x` : `量比 ${item.volume_ratio.toFixed(2)}x`,
+        item.active ? "通过" : "未齐",
+      ].join(" · "));
     }));
-  } else if (setup) {
-    const trigger = compression ? "30m" : "15m";
-    setupInfo.replaceChildren(
-      metric(`${trigger} 收盘 · 北京`, clock(evaluation.context[trigger].closed_at)),
-      metric(`${trigger} 量比 · 前二十根`, `${setup.volume_ratio.toFixed(2)}×`),
-      metric("此前区间 · USDT", `${price(setup.prior_low)} ~ ${price(setup.prior_high)}`),
-      compression ? metric("收缩与跌破", `${setup.compressed ? "已收缩" : "未收缩"} · ${setup.range_cross ? "已跌破" : "未跌破"}`)
-        : metric("趋势过滤", setup.trend_pass ? "已通过" : "等待方向或强度"),
+  } else if (btc && setup?.legs) {
+    checks.replaceChildren(...setup.legs.map((leg) => metric(
+      `${periodNames[leg.timeframe]} ${sides[leg.side]}`,
+      [leg.trend_pass ? "4H 趋势通过" : "4H 趋势不符", leg.range_cross ? "均线突破通过" : "未突破均线与前一根极值",
+        leg.volume_pass ? `量比 ${leg.volume_ratio.toFixed(2)}` : `量比不足 ${leg.volume_ratio.toFixed(2)}`,
+        leg.strategy ? "通过" : "未齐"].join(" · "),
+    )));
+  } else if (compression && setup) {
+    checks.replaceChildren(
+      metric("前一根 ATR 比值", `${setup.previous_atr_ratio.toFixed(3)} / 阈值 ${setup.atr_ratio_threshold.toFixed(3)} · ${setup.compressed ? "收缩通过" : "未收缩"}`),
+      metric("前 12 小时低点", `${price(setup.prior_low)} · 收盘 ${price(setup.close)} · ${setup.range_cross ? "跌破通过" : "未跌破"}`),
+      metric("30m 成交量比", `${setup.volume_ratio.toFixed(2)} / 最低 1.25 · ${setup.volume_pass ? "放量通过" : "量能不足"}`),
     );
   }
   const quote = snapshot.quote;
-  const info = $("#quote-info");
-  info.hidden = !quote;
-  if (quote) info.replaceChildren(
-    metric("最新成交 · USDT", price(quote.last)), metric("买一 / 卖一", `${price(quote.bid)} / ${price(quote.ask)}`),
-    metric("标记价 · USDT", price(quote.mark)), metric("资金费率参考", `${(100 * quote.funding_rate).toFixed(4)}%`),
-    metric("盘口时点 · 北京", clock(quote.ticker_at)), metric("资金费结算 · 北京", clock(quote.funding_at)),
-  );
-  $("#review-heading").textContent = fixedSignal ? (snapshot.exchange === "Binance" ? "规则与入场" : "规则与模拟入场") : "模型复核";
+  const quoteBox = $("#quote-info");
+  quoteBox.hidden = !quote;
+  if (quote) {
+    quoteBox.replaceChildren(
+      metric("买一 / 卖一", `${price(quote.bid)} / ${price(quote.ask)}`),
+      metric("标记价", price(quote.mark)),
+      metric("最新成交", price(quote.last)),
+      metric("当期资金费率", `${(quote.funding_rate * 100).toFixed(4)}%`),
+    );
+  }
   const review = snapshot.review;
-  $("#review-meta").textContent = snapshot.mode === "observe" ? "行情观察模式" : review ? `${clock(review.closed_at)} 收盘 · ${review.note}` : "等待策略候选";
-  const candidate = snapshot.mode === "signals" ? review?.candidate : null;
-  $("#review-cost").textContent = candidate?.cost_to_stop === undefined ? "" : `预估成本占止损距离 ${(100 * candidate.cost_to_stop).toFixed(1)}%`;
-  const result = snapshot.mode === "signals" ? review?.result : null;
-  $("#review-summary").textContent = result?.analysis ?? "";
-  $("#review-counter").textContent = result ? `反证：${result.counter_evidence}` : "";
-  $("#review-evidence").textContent = result ? [result.model, result.service_tier, result.evidence_ids.join(" / ")].filter(Boolean).join(" · ") : "";
+  const binance = snapshot.exchange === "Binance";
+  $("#review-heading").textContent = binance ? "币安入场核验" : fixedSignal ? "模拟入场核验" : "模型复核";
+  if (!review) {
+    $("#review-meta").textContent = snapshot.mode === "observe" ? "当前为观察模式，不发起开仓核验"
+      : fixedSignal ? "等待触发 K 线收盘" : "等待十五分钟趋势条件满足";
+    $("#review-cost").textContent = "";
+    $("#review-summary").textContent = "";
+    $("#review-counter").textContent = "";
+    $("#review-evidence").textContent = "";
+    return;
+  }
+  $("#review-meta").textContent = `${clock(review.closed_at)} 收盘 · ${review.note}`;
+  $("#review-cost").textContent = review.candidate?.cost_to_stop !== undefined ? `成本占止损距离 ${(review.candidate.cost_to_stop * 100).toFixed(1)}%` : "";
+  $("#review-summary").textContent = review.result?.summary ?? "";
+  $("#review-counter").textContent = review.result ? `失效关注：${review.result.counter_evidence.join("；")}` : "";
+  $("#review-evidence").textContent = review.result?.evidence.join(" · ") ?? "";
 }
 
 function renderSignals() {
-  const latest = snapshot.signals[0];
+  const signals = snapshot.signals;
+  const active = signals.find((item) => item.id === snapshot.active_signal_id);
   const strip = $("#signal-strip");
-  strip.hidden = !latest;
-  if (latest) {
-    const active = snapshot.active_signal_id === latest.id;
-    strip.dataset.active = String(active);
-    $("#signal-status").textContent = active ? "已确认 · 参考价尚未到期" : "历史信号 · 开仓窗口不可用";
-    const latestEngine = latest.engine && engines[latest.engine] ? `（${engines[latest.engine]}）` : "";
-    $("#signal-title").textContent = `${sides[latest.side]} · ${setups[latest.strategy]}${latestEngine}`;
-    const hold = latest.exit_at == null ? "" : ` · 持仓截止 ${clock(latest.exit_at)}`;
-    let size = "";
-    if (latest.risk_percent !== undefined) {
-      size = ` · 单笔风险 ${latest.risk_percent}% × ${latest.leverage} 倍`;
-      if (latest.outcome.margin_budget !== undefined) size += ` · 保证金预算 ${price(latest.outcome.margin_budget)} USDT`;
-    } else if (latest.margin_percent !== undefined) {
-      size = ` · 逐仓钱包余额的 ${latest.margin_percent}% × ${latest.leverage} 倍`;
-      if (latest.outcome.margin_budget !== undefined) size += ` · 保证金预算 ${price(latest.outcome.margin_budget)} USDT`;
-    } else if (latest.margin_budget !== undefined) {
-      size = ` · 逐仓 ${latest.margin_budget} USDT × ${latest.leverage} 倍`;
-    }
-    $("#signal-clock").textContent = `发布 ${clock(latest.published_at)} · 入场截止 ${clock(latest.expires_at)}${hold} 北京时间${size}`;
-    $("#signal-levels").replaceChildren(metric(latest.side === "long" ? "开仓上限 · USDT" : "开仓下限 · USDT", price(latest.entry)), metric("止盈 · USDT", price(latest.take_profit)), metric("止损 · USDT", price(latest.stop_loss)), metric("净收益风险比", `${latest.net_reward_risk.toFixed(2)} : 1`));
+  strip.hidden = !active;
+  if (active) {
+    strip.dataset.active = "true";
+    const engineLabel = active.engine && engines[active.engine] ? ` · ${engines[active.engine]}` : "";
+    const sizingText = active.exchange === "Binance"
+      ? (active.risk_percent != null ? `风险 ${active.risk_percent}% · ${active.leverage}×` : `余额 ${active.margin_percent}% · ${active.leverage}×`)
+      : active.risk_percent != null ? `模拟 ${active.risk_percent}%风险 · ${active.leverage}×`
+      : active.margin_budget ? `${active.margin_budget}U 逐仓 · ${active.leverage}×` : "";
+    const statusPrefix = active.execution_mode === "live" ? "币安实盘委托"
+      : active.execution_mode === "demo" ? "币安 Demo 委托"
+      : active.exchange === "Binance" ? "币安策略信号"
+      : active.margin_budget || active.risk_percent != null ? "模拟信号" : "已通过复核";
+    $("#signal-status").textContent = [statusPrefix, sizingText].filter(Boolean).join(" · ");
+    $("#signal-title").textContent = `${active.instrument} · ${sides[active.side]} · ${setups[active.strategy]}${engineLabel}`;
+    $("#signal-clock").textContent = `触发收盘 ${clock(active.closed_at)} · 有效至 ${clock(active.expires_at)}（北京时间）`;
+    $("#signal-levels").replaceChildren(
+      metric("开仓参考", price(active.entry)),
+      metric("止盈", price(active.take_profit)),
+      metric("止损", price(active.stop_loss)),
+      metric("净收益风险比", `${active.net_reward_risk} R`),
+    );
   }
-  $("#history-table").hidden = !latest;
-  $("#signals-empty").hidden = Boolean(latest);
-  const labels = ["收盘", "策略", "开仓", "止盈", "止损", "净收益风险比"];
-  $("#signal-rows").replaceChildren(...snapshot.signals.map((signal) => {
+  $("#signals-empty").hidden = signals.length > 0;
+  $("#history-table").hidden = signals.length === 0;
+  $("#signal-rows").replaceChildren(...signals.map((signal) => {
     const row = node("tr");
-    const cells = [clock(signal.closed_at), `${sides[signal.side]} · ${setups[signal.strategy]}`, price(signal.entry), price(signal.take_profit), price(signal.stop_loss), `${signal.net_reward_risk.toFixed(2)} : 1`];
-    row.append(...cells.map((value, i) => { const cell = node("td", value); cell.dataset.label = labels[i]; return cell; }));
     const {status, at, price: exitPrice, verdict, pnl_usdt: pnl} = signal.outcome;
+    const engineSuffix = signal.engine && engines[signal.engine] ? ` · ${engines[signal.engine]}` : "";
+    const cells = [
+      ["触发收盘", clock(signal.closed_at)],
+      ["策略", `${sides[signal.side]} · ${setups[signal.strategy]}${engineSuffix}`],
+      ["开仓参考", price(signal.entry)],
+      ["止盈", price(signal.take_profit)],
+      ["止损", price(signal.stop_loss)],
+      ["净收益风险比", `${signal.net_reward_risk} R`],
+    ];
+    for (const [label, value] of cells) {
+      const cell = node("td", value);
+      cell.dataset.label = label;
+      row.append(cell);
+    }
     const outcome = node("td");
     outcome.dataset.label = $("#signal-result-label").textContent;
     outcome.dataset.outcome = status;
@@ -352,6 +426,9 @@ document.querySelectorAll("[data-period]").forEach((button) => button.addEventLi
   selectPeriod(button.dataset.period);
   if (snapshot) renderChart();
 }));
+window.addEventListener("tb:themechange", () => {
+  if (snapshot) renderChart();
+});
 async function poll() {
   try { await refresh(); }
   catch (error) { showError(error); }

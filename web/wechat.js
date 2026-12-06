@@ -18,12 +18,25 @@ async function request(path, options) {
 
 function render(state) {
   const bound = !["unbound", "expired"].includes(state.connection);
-  const qr = byId("qr");
+  const qrStage = byId("qr-stage");
+  let qr = byId("qr");
   byId("connection").textContent = connectionNames[state.connection];
   byId("connection").dataset.online = String(state.connection === "online");
-  if (state.qr_available && qr.hidden) qr.src = `/api/wechat/binding/qr?v=${Date.now()}`;
-  if (!state.qr_available) qr.removeAttribute("src");
-  qr.hidden = !state.qr_available;
+  if (state.qr_available) {
+    if (!qr) {
+      qr = document.createElement("img");
+      qr.id = "qr";
+      qr.alt = "用微信扫一扫绑定研究台";
+      qr.width = 228;
+      qr.height = 228;
+      qr.src = `/api/wechat/binding/qr?v=${Date.now()}`;
+      qrStage.replaceChildren(qr);
+    }
+    qrStage.hidden = false;
+  } else {
+    qrStage.replaceChildren();
+    qrStage.hidden = true;
+  }
   byId("bind").hidden = bound || state.qr_available;
   byId("bind").disabled = false;
   byId("unlink").hidden = state.connection === "unbound" && !state.qr_available;
@@ -36,7 +49,7 @@ function render(state) {
   byId("binding-note").textContent = note;
   const delivery = state.last_delivery;
   byId("delivery-note").textContent = delivery
-    ? `${clock.format(delivery.at)}（北京时间） ${delivery.instrument} ${delivery.status === "sent" ? "微信接口已接收" : "投递失败"}`
+    ? `${clock.format(delivery.at)}（北京时间） · ${delivery.instrument} · ${delivery.status === "sent" ? "微信接口已接收" : "投递失败"}`
     : "暂无推送记录";
 }
 
@@ -84,6 +97,28 @@ byId("verify-form").addEventListener("submit", (event) => {
   runAction(async () => {
     await request("/binding/verification", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({code: input.value})});
     input.value = "";
+  });
+});
+
+document.querySelectorAll(".wechat-examples code[data-copy]").forEach((chip) => {
+  const original = chip.textContent;
+  const copyText = async () => {
+    try {
+      await navigator.clipboard.writeText(chip.dataset.copy);
+      chip.dataset.copied = "true";
+      chip.textContent = `已复制：${original}`;
+      setTimeout(() => {
+        delete chip.dataset.copied;
+        chip.textContent = original;
+      }, 1400);
+    } catch {}
+  };
+  chip.addEventListener("click", copyText);
+  chip.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      copyText();
+    }
   });
 });
 

@@ -1,48 +1,94 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>微信机器人 · 加密研究台</title>
+  <meta name="color-scheme" content="dark light">
+  <title>微信终端 · Meridian 加密量化终端</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
-  <link rel="stylesheet" href="/static/wechat.css?v=2">
-  <script defer src="/static/wechat.js?v=2"></script>
-  <script defer src="/static/auth-nav.js?v=2"></script>
+  <script>try{const u=new URLSearchParams(location.search).get("theme"),t=u==="light"||u==="dark"?u:localStorage.getItem("tb_theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch{}</script>
+  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/wechat.css?v=6">
+  <script defer src="/static/wechat.js?v=4"></script>
+  <script defer src="/static/auth-nav.js?v=4"></script>
 </head>
 <body>
   <header class="app-header">
     <div class="header-inner">
-      <a href="/" class="brand"><span class="brand-mark" aria-hidden="true">≋</span><strong>加密研究台</strong><span class="brand-note">现货 · 永续 · 自动执行</span></a>
-      <nav class="workspace-nav" aria-label="研究台"><a href="/">现货</a><a href="/perpetual">永续合约</a><a href="/static/auto-trade.html">自动开单</a><a href="/account">账户</a><a href="/wechat" aria-current="page">微信</a></nav>
+      <a href="/" class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1.5 10.5 5 6.5l3 3 4.5-5.5 2 2"/>
+            <path d="M1.5 13.5h13"/>
+          </svg>
+        </span>
+        <strong>加密研究台</strong>
+        <span class="brand-note">MERIDIAN · DESK</span>
+      </a>
+      <nav class="workspace-nav" aria-label="研究台">
+        <a href="/">现货研究</a>
+        <a href="/perpetual">永续研判</a>
+        <a href="/static/auto-trade.html">自动执行</a>
+        <a href="/account">合约账户</a>
+        <a href="/wechat" aria-current="page">微信终端</a>
+      </nav>
     </div>
   </header>
   <main class="wechat-main">
     <div class="page-heading">
-      <div><h1>微信机器人</h1><p>随时对话、研究加密行情、接收永续开仓提醒。</p></div>
+      <div>
+        <h1>微信远程指令与实盘通知桥接</h1>
+        <p>个人微信扫码配对 · 随时查询行情/监控状态、审批账号注册、接收开平仓与保护单告警</p>
+      </div>
       <span class="wechat-status" id="connection" role="status">读取连接状态</span>
     </div>
-    <section class="wechat-card" aria-label="微信绑定">
-      <h2>连接个人微信</h2>
-      <p id="binding-note" aria-live="polite">扫码授权后，在微信里给机器人发一条私聊。</p>
-      <img id="qr" alt="用微信扫一扫绑定研究台" width="228" height="228" hidden>
-      <form id="verify-form" hidden>
-        <label for="verification">微信验证码</label>
-        <div class="wechat-actions"><input id="verification" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4,8}" maxlength="8" required><button class="primary">确认验证码</button></div>
-      </form>
-      <div class="wechat-actions">
-        <button class="primary" id="bind" type="button" disabled>生成微信二维码</button>
-        <button class="secondary" id="unlink" type="button" hidden>解除本机绑定</button>
-      </div>
-      <p id="wechat-error" class="error" role="alert" hidden></p>
-    </section>
-    <section class="wechat-card" aria-label="私聊与信号">
-      <h2>对话和提醒</h2>
-      <div class="wechat-examples"><code>介绍一下你自己</code><code>对比 BTC 和 ETH 永续走势</code><code>最近有开仓信号吗？</code></div>
-      <p>机器人从第一次私聊取得投递凭据。启用<a href="/perpetual">永续监控</a>后，新发布的有效开仓信号会发到这条私聊。</p>
-      <p id="delivery-note" class="quiet">暂无推送记录</p>
-    </section>
+
+    <div class="wechat-grid">
+      <section class="wechat-card" aria-label="微信绑定">
+        <div class="section-heading">
+          <h2>本机通道配对</h2>
+          <span class="quiet mono">iLINK · OWNER ONLY</span>
+        </div>
+        <p id="binding-note" aria-live="polite">扫码授权后，在微信里给机器人发一条私聊。</p>
+
+        <div class="qr-stage" id="qr-stage" hidden></div>
+
+        <form id="verify-form" hidden>
+          <label for="verification">微信安全验证码</label>
+          <div class="wechat-actions">
+            <input id="verification" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{4,8}" maxlength="8" placeholder="4–8位数字" required>
+            <button class="primary" type="submit">确认验证码</button>
+          </div>
+        </form>
+
+        <div class="wechat-actions">
+          <button class="primary" id="bind" type="button" disabled>生成微信二维码</button>
+          <button class="secondary" id="unlink" type="button" hidden>解除本机绑定</button>
+        </div>
+
+        <p id="wechat-error" class="error" role="alert" hidden></p>
+      </section>
+
+      <section class="wechat-card" aria-label="私聊与信号">
+        <div class="section-heading">
+          <h2>常用对话指令与推送遥测</h2>
+          <span class="quiet">点击指令可一键复制</span>
+        </div>
+        <p>机器人仅响应已绑定管理员私聊。启用<a href="/perpetual">永续监控</a>后，新签发的有效信号与币安实盘结案回执将实时投递至该会话。</p>
+
+        <div class="wechat-examples" role="list" aria-label="快捷指令示例">
+          <code role="listitem" tabindex="0" data-copy="查看当前三币自动交易运行状态">查看当前三币自动交易运行状态</code>
+          <code role="listitem" tabindex="0" data-copy="对比 BTC/ETH/SOL 永续收盘趋势">对比 BTC/ETH/SOL 永续收盘趋势</code>
+          <code role="listitem" tabindex="0" data-copy="最近有哪些已发布的开仓信号？">最近有哪些已发布的开仓信号？</code>
+          <code role="listitem" tabindex="0" data-copy="查看待审核的注册申请">查看待审核的注册申请</code>
+        </div>
+
+        <div class="delivery-box">
+          <span class="delivery-label mono">LAST PUSH TELEMETRY</span>
+          <p id="delivery-note" class="quiet mono">暂无推送记录</p>
+        </div>
+      </section>
+    </div>
   </main>
 </body>
 </html>

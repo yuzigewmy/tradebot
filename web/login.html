@@ -1,14 +1,15 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <title>身份验证 · 加密研究台</title>
+  <meta name="color-scheme" content="dark light">
+  <title>身份验证 · Meridian 加密量化终端</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
-  <link rel="stylesheet" href="/static/login.css?v=3">
-  <script defer src="/static/login.js?v=2"></script>
+  <script>try{const u=new URLSearchParams(location.search).get("theme"),t=u==="light"||u==="dark"?u:localStorage.getItem("tb_theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch{}</script>
+  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/login.css?v=6">
+  <script defer src="/static/login.js?v=4"></script>
 </head>
 <body class="login-body">
   <div class="login-shell">
@@ -18,10 +19,15 @@
 
       <header class="stage-top">
         <div class="stage-brand">
-          <span class="stage-mark" aria-hidden="true">≋</span>
+          <span class="stage-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1.5 10.5 5 6.5l3 3 4.5-5.5 2 2"/>
+              <path d="M1.5 13.5h13"/>
+            </svg>
+          </span>
           <div class="stage-brand-text">
             <strong>加密研究台</strong>
-            <span>QUANT EXECUTION DESK</span>
+            <span>MERIDIAN · QUANT EXECUTION DESK</span>
           </div>
         </div>
         <div class="stage-status" id="stage-status" role="status">
@@ -79,9 +85,15 @@
     </aside>
 
     <main class="login-panel">
+      <button type="button" class="login-theme-btn theme-toggle" id="login-theme-toggle" aria-label="切换日间或暗色主题">☀ 日间</button>
       <div class="panel-inner">
         <div class="mobile-brand">
-          <span class="brand-mark" aria-hidden="true">≋</span>
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1.5 10.5 5 6.5l3 3 4.5-5.5 2 2"/>
+              <path d="M1.5 13.5h13"/>
+            </svg>
+          </span>
           <div>
             <strong>加密研究台</strong>
             <span id="mobile-status-label">实盘控制台</span>
@@ -175,7 +187,7 @@
               </span>
               <span>保持 7 天登录状态</span>
             </label>
-            <span class="session-hint">签名会话保护</span>
+            <span class="session-hint mono">HMAC-SHA256</span>
           </div>
 
           <div class="auth-error" id="auth-error" role="alert" aria-live="assertive" hidden>
@@ -346,7 +358,7 @@
         </section>
 
         <footer class="panel-footer">
-          <span class="mono">Tradebot Console</span>
+          <span class="mono">Meridian Console</span>
           <span aria-hidden="true">·</span>
           <span>非授权访问自动拦截</span>
         </footer>

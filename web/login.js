@@ -1,4 +1,20 @@
 (() => {
+  const THEME_KEY = "tb_theme";
+  const themeToggle = document.getElementById("login-theme-toggle");
+  if (themeToggle) {
+    const syncThemeBtn = () => {
+      const isLight = document.documentElement.dataset.theme === "light";
+      themeToggle.textContent = isLight ? "☾ 暗夜" : "☀ 日间";
+    };
+    syncThemeBtn();
+    themeToggle.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem(THEME_KEY, next); } catch {}
+      syncThemeBtn();
+    });
+  }
+
   const tabLogin = document.getElementById("tab-login");
   const tabRegister = document.getElementById("tab-register");
   const authHeader = document.getElementById("auth-header");
@@ -152,7 +168,7 @@
       mobileStatusLabel.textContent = meta.mobile;
       stageStatus.classList.toggle("is-live", meta.live);
     } catch {
-      stageStatusLabel.textContent = "TRADEBOT CONSOLE · READY";
+      stageStatusLabel.textContent = "MERIDIAN CONSOLE · READY";
     }
   }
 
@@ -387,7 +403,7 @@
     }
   });
 
-  // Subtle calibrated 3-engine harmonic regime contour on the obsidian architectural stage
+  // Calibrated 3-engine harmonic regime contour on the tungsten-obsidian stage
   function initRegimeCanvas() {
     const canvas = document.getElementById("regime-canvas");
     if (!canvas) return;
@@ -403,9 +419,9 @@
     let rafId = null;
 
     const curves = [
-      { color: "rgba(214, 152, 92, 0.92)", width: 1.75, amp: 0.24, freq: 1.55, offset: 0.0, fill: true },
-      { color: "rgba(96, 184, 154, 0.86)", width: 1.45, amp: 0.17, freq: 2.15, offset: 1.9, fill: false },
-      { color: "rgba(205, 198, 190, 0.45)", width: 1.15, amp: 0.12, freq: 1.15, offset: 3.4, fill: false },
+      { color: "rgba(232, 168, 66, 0.94)", width: 1.75, amp: 0.24, freq: 1.55, offset: 0.0, fill: true },
+      { color: "rgba(68, 198, 152, 0.88)", width: 1.45, amp: 0.17, freq: 2.15, offset: 1.9, fill: false },
+      { color: "rgba(108, 162, 238, 0.68)", width: 1.25, amp: 0.12, freq: 1.15, offset: 3.4, fill: false },
     ];
 
     function resize() {
@@ -439,7 +455,7 @@
       const plotH = Math.max(10, height - padTop - padBottom);
       const midY = padTop + plotH * 0.52;
 
-      ctx.strokeStyle = "rgba(235, 228, 218, 0.075)";
+      ctx.strokeStyle = "rgba(180, 192, 214, 0.085)";
       ctx.lineWidth = 1;
       for (let i = 0; i <= 3; i += 1) {
         const y = Math.round(padTop + (plotH / 3) * i) + 0.5;
@@ -452,7 +468,7 @@
       const samples = 96;
       ctx.save();
       ctx.setLineDash([3, 5]);
-      ctx.strokeStyle = "rgba(214, 152, 92, 0.22)";
+      ctx.strokeStyle = "rgba(232, 168, 66, 0.22)";
       ctx.lineWidth = 1;
       for (const band of [-0.15, 0.15]) {
         ctx.beginPath();
@@ -478,8 +494,8 @@
 
         if (curve.fill) {
           const grad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
-          grad.addColorStop(0, "rgba(214, 152, 92, 0.13)");
-          grad.addColorStop(1, "rgba(214, 152, 92, 0.0)");
+          grad.addColorStop(0, "rgba(232, 168, 66, 0.14)");
+          grad.addColorStop(1, "rgba(232, 168, 66, 0.0)");
           ctx.beginPath();
           ctx.moveTo(pts[0][0], padTop + plotH);
           pts.forEach(([x, y]) => ctx.lineTo(x, y));
@@ -507,7 +523,7 @@
 
       if (pointerX !== null && pointerX >= padLeft && pointerX <= padLeft + plotW) {
         const u = (pointerX - padLeft) / plotW;
-        ctx.strokeStyle = "rgba(235, 228, 218, 0.18)";
+        ctx.strokeStyle = "rgba(180, 192, 214, 0.22)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(Math.round(pointerX) + 0.5, padTop);
@@ -519,7 +535,7 @@
         const yBtc = midY - evalCurve(curves[0], u, phase) * plotH;
         ctx.beginPath();
         ctx.arc(pointerX, yBtc, 4.2, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(214, 152, 92, 1)";
+        ctx.fillStyle = "rgba(232, 168, 66, 1)";
         ctx.fill();
         if (coordLabel) {
           const fmt = (v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}σ`;
@@ -553,17 +569,15 @@
 
     if (!reducedMotion) {
       rafId = requestAnimationFrame(tick);
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          if (rafId) cancelAnimationFrame(rafId);
+          rafId = null;
+        } else if (!rafId) {
+          rafId = requestAnimationFrame(tick);
+        }
+      });
     }
-
-    document.addEventListener("visibilitychange", () => {
-      if (reducedMotion) return;
-      if (document.hidden && rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      } else if (!document.hidden && !rafId) {
-        rafId = requestAnimationFrame(tick);
-      }
-    });
   }
 
   loadStatus();
