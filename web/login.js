@@ -180,7 +180,7 @@
       const modeMap = {
         live: { text: "BINANCE LIVE · 实盘巡航中", mobile: "Binance 实盘控制台", live: true },
         demo: { text: "BINANCE DEMO · 模拟环境", mobile: "Binance 模拟控制台", live: false },
-        off: { text: "RESEARCH DESK · 本地研究模式", mobile: "加密研究台", live: false },
+        off: { text: "RESEARCH DESK · 本地研究模式", mobile: "Kairon", live: false },
       };
       const meta = modeMap[data.execution_mode] || modeMap.off;
       stageStatusLabel.textContent = meta.text;

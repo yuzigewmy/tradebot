@@ -227,6 +227,11 @@ def wechat_page():
     return FileResponse(ROOT / "web" / "wechat.html")
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(ROOT / "web" / "assets" / "favicon.ico", media_type="image/x-icon")
+
+
 @app.get("/static/plotly.min.js")
 def plotly_script():
     return FileResponse(Path(plotly.__file__).parent / "package_data" / "plotly.min.js", media_type="application/javascript")

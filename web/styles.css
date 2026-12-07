@@ -343,6 +343,17 @@ label {
   font: 700 15px/1 var(--mono);
 }
 
+.brand-mark img {
+  width: 20px;
+  height: 20px;
+  display: block;
+  object-fit: contain;
+}
+
+.brand-mark .brand-logo-light { display: none; }
+html[data-theme="light"] .brand-mark .brand-logo-dark { display: none; }
+html[data-theme="light"] .brand-mark .brand-logo-light { display: block; }
+
 .brand strong {
   font-size: 14.5px;
   font-weight: 700;

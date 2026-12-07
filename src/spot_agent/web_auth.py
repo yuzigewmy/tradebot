@@ -47,6 +47,11 @@ PUBLIC_PATHS = frozenset({
     "/static/login.css",
     "/static/login.js",
     "/static/styles.css",
+    "/static/assets/kairon-mark.svg",
+    "/static/assets/kairon-mark-light.svg",
+    "/static/assets/favicon.ico",
+    "/static/assets/favicon-32x32.png",
+    "/static/assets/apple-touch-icon.png",
 })
 ADMIN_STATIC_PATHS = frozenset({
     "/static/account.html",

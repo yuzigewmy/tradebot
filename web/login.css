@@ -79,6 +79,13 @@
   line-height: 1;
 }
 
+.stage-mark img {
+  width: 22px;
+  height: 22px;
+  display: block;
+  object-fit: contain;
+}
+
 .stage-brand-text {
   display: flex;
   flex-direction: column;
