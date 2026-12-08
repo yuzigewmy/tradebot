@@ -1,3 +1,4 @@
+import asyncio
 import csv
 from contextlib import asynccontextmanager
 import json
@@ -13,12 +14,12 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 import httpx
 import plotly
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__
 from .account_api import AccountReader, router as account_router
-from .agent import AgentError, model_configured, run_agent
+from .agent import AgentError, arun_agent, model_configured
 from .binance_monitor import binance_monitors
 from .binance_sdk import BinanceSettings
 from .contracts import AnalyzeInput, ImportInput, InsightInput, PortfolioInput
@@ -58,13 +59,15 @@ async def lifespan(app):
             bridge.publish_trade(notice)
 
     runtime = binance_monitors(ROOT / "data", binance, forward_signal, forward_trade)
-    async with httpx.AsyncClient() as wechat_client, runtime as monitors:
+    async with httpx.AsyncClient() as wechat_client, httpx.AsyncClient() as insight_client, runtime as monitors:
         user_store = UserStore(default_user_store_path())
         research = WechatResearch(monitors, monitors[INSTRUMENTS[0]].model_client, user_store=user_store)
         bridge = WechatBridge(ILink(wechat_client), BindingStore(ROOT / "data" / "wechat" / "binding.json"),
                               research.answer, signal_message, research.active)
         app.state.perpetual, app.state.wechat = monitors, bridge
         app.state.wechat_research = research
+        app.state.insight_client = insight_client
+        app.state.insight_inflight = 0
         app.state.user_store = user_store
         app.state.binance_mode = binance.mode
         app.state.account_reader = AccountReader(binance) if binance.trading else None
@@ -77,10 +80,15 @@ async def lifespan(app):
                 monitors[instrument].start(options.mode, options.strategy)
             yield
         finally:
+            app.state.insight_client = None
+            app.state.wechat_research = None
             await bridge.close()
 
 
+MAX_CONCURRENT_INSIGHTS = 2
 app = FastAPI(title="加密研究台 API", version=__version__, lifespan=lifespan)
+app.state.insight_client = None
+app.state.insight_inflight = 0
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 app.include_router(perpetual_router)
 app.include_router(wechat_router)
@@ -161,6 +169,7 @@ async def model_http_error(request, error):
 
 @app.exception_handler(httpx.RequestError)
 async def model_network_error(request, error):
+    logger.warning("model network error: %s", type(error).__name__)
     return error_response("MODEL_NETWORK", "模型接口连接失败或超时，基础分析仍保留。", 502)
 
 
@@ -199,12 +208,16 @@ def export_report(snapshot_id: SnapshotId):
 
 
 @app.post("/api/reports/{snapshot_id}/insight")
-def insight(snapshot_id: SnapshotId, body: InsightInput):
+async def insight(snapshot_id: SnapshotId, body: InsightInput, request: Request):
+    state = request.app.state
+    if state.insight_inflight >= MAX_CONCURRENT_INSIGHTS:
+        raise AgentError("当前深度研判请求较多，请稍后再试。")
+    state.insight_inflight += 1
     try:
-        result = run_agent(load_report(snapshot_id), body.question)
-    except (ValidationError, json.JSONDecodeError) as error:
-        raise AgentError("模型返回格式不符合研判契约，结果未采用。") from error
-    return result
+        report = await asyncio.to_thread(load_report, snapshot_id)
+        return await arun_agent(report, body.question, state.insight_client)
+    finally:
+        state.insight_inflight = max(0, state.insight_inflight - 1)
 
 
 @app.get("/")

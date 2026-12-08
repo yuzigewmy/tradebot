@@ -59,11 +59,11 @@ async def review_setup(client, event, timeout, *, profile="v1"):
     }
     async with asyncio.timeout(timeout):
         result = await astream_response(client, url, headers, payload, timeout)
-    if result["status"] != "completed":
-        raise AgentError(f"模型研判未完成（{result['status']}）")
     answer = SetupReview.model_validate_json(response_text(result["output"]))
     if answer.decision == "confirm" and (event["execution"]["candidate"] is None or not {"setup", "execution"} <= set(answer.evidence_ids)):
         raise AgentError("模型确认未引用完整的开仓及报价证据")
     if re.search(r"\d|[%％]", answer.analysis + answer.counter_evidence):
         raise AgentError("模型解释含未核验的数值")
-    return answer.model_dump() | {"model": result["model"], "service_tier": result.get("service_tier"), "usage": result.get("usage")}
+    if not isinstance(model_name := result.get("model"), str) or not model_name:
+        raise AgentError("模型返回完成事件缺少模型标识")
+    return answer.model_dump() | {"model": model_name, "service_tier": result.get("service_tier"), "usage": result.get("usage")}

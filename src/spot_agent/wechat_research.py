@@ -162,7 +162,7 @@ class WechatResearch:
                 "同时注明审核通过后的普通用户登录不展示账户栏。"
             ),
             "input": [{"role": "user", "content": json.dumps(record, ensure_ascii=False)}],
-            "max_output_tokens": 500,
+            "max_output_tokens": 2048,
         }
         try:
             async with asyncio.timeout(25):

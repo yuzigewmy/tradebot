@@ -206,12 +206,10 @@ async def review_position(client, evidence):
     payload = settings | {
         "instructions": REVIEW_SKILL,
         "input": [{"role": "user", "content": json.dumps(evidence, ensure_ascii=False, allow_nan=False)}],
-        "max_output_tokens": 1800,
+        "max_output_tokens": 3200,
         "text": {"format": {"type": "json_schema", "name": "perpetual_position_review", "strict": True,
                             "schema": PositionReview.model_json_schema()}},
     }
     async with asyncio.timeout(20):
         result = await astream_response(client, url, headers, payload, 20)
-    if result["status"] != "completed":
-        raise AgentError("提前退出复核未完成")
     return PositionReview.model_validate_json(response_text(result["output"]))
