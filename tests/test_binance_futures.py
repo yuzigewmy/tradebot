@@ -215,40 +215,76 @@ def test_trade_recovers_partial_fill_then_cancels_sibling_on_settlement(tmp_path
     asyncio.run(full_trade())
 
 
-def test_trade_flattens_only_open_size_when_protection_is_rejected(tmp_path):
+@pytest.mark.parametrize("outbox_writable", [True, False])
+def test_trade_flattens_only_open_size_when_protection_is_rejected(tmp_path, monkeypatch, caplog, outbox_writable):
+    from contextlib import asynccontextmanager
     import sqlite3
 
+    from fastapi import FastAPI
+
+    from spot_agent import api
     from spot_agent.binance_execution import BinanceTrade, TradeLedger
 
     now = 1795419280000
     signal = {"id": "ETH:case-1", "instrument": "ETH-USDT-SWAP", "trade_agent_id": "trade-eth", "side": "short",
               "entry": 2000.0, "stop_loss": 2040.0, "take_profit": 1940.0, "expires_at": now + 1000,
               "exit_at": now + 100_000, "verified_quote": {"funding_at": now + 200_000}}
-    sent, notices = [], []
+    sent = []
+    notify = None
+
+    @asynccontextmanager
+    async def runtime(directory, settings, on_signal, on_trade):
+        nonlocal notify
+        notify = on_trade
+        yield {api.INSTRUMENTS[0]: SimpleNamespace(model_client=None)}
+
+    def fail_outbox(path, value):
+        raise PermissionError("outbox is read-only")
+
+    monkeypatch.setenv("BINANCE_FUTURES_MODE", "off")
+    monkeypatch.setenv("SPOT_AUTOSTART_MONITORS", "{}")
+    monkeypatch.setattr(api, "ROOT", tmp_path)
+    monkeypatch.setattr(api, "default_user_store_path", lambda: tmp_path / "users.json")
+    monkeypatch.setattr(api, "binance_monitors", runtime)
+    if not outbox_writable:
+        monkeypatch.setattr("spot_agent.wechat_bridge.dump", fail_outbox)
 
     class Exchange:
         async def call(self, action, *args):
             if action == "position":
-                return {"positionAmt": "-1.25", "entryPrice": "2000", "liquidationPrice": "2060"}
+                return None if sent else {"positionAmt": "-1.25", "entryPrice": "2000", "liquidationPrice": "2060"}
             if action == "protect":
                 assert args[3] == "stop"
                 raise BinanceError("would trigger immediately", code=-2021)
+            if action == "fills":
+                fill = {"qty": "1.25", "time": now, "commission": ".05", "commissionAsset": "USDT"}
+                return [fill | {"orderId": 11, "side": "SELL", "price": "2000", "realizedPnl": "0"},
+                        fill | {"orderId": 12, "side": "BUY", "price": "2041", "realizedPnl": "-51.25"}]
             assert action == "close"
             sent.append(args)
 
     async def scenario():
-        with sqlite3.connect(tmp_path / "trades.sqlite") as connection:
-            ledger = TradeLedger(connection, "account")
-            ledger.add(signal)
-            order = {"orderId": 11, "status": "EXPIRED", "executedQty": "1.25", "updateTime": now}
-            worker = BinanceTrade(signal, {"entry_sent": now, "entry": order}, ledger, Exchange(),
-                                  SimpleNamespace(now=lambda: now), None, notices.append, "demo")
-            await worker.step()
-            assert sent[0][:3] == ("ETHUSDT", False, D("1.25"))
-            assert "止损挂单被拒绝" in notices[0].body
-            assert ledger.status(signal["id"])["status"] == "closing"
+        async with api.lifespan(FastAPI()):
+            with sqlite3.connect(tmp_path / "trades.sqlite") as connection:
+                ledger = TradeLedger(connection, "account")
+                ledger.add(signal)
+                order = {"orderId": 11, "status": "EXPIRED", "executedQty": "1.25", "updateTime": now}
+                worker = BinanceTrade(signal, {"entry_sent": now, "entry": order}, ledger, Exchange(),
+                                      SimpleNamespace(now=lambda: now), None, notify, "demo")
+                await worker.step()
+                assert sent[0][:3] == ("ETHUSDT", False, D("1.25"))
+                assert ledger.status(signal["id"])["status"] == "closing"
+                assert await worker.step()
+                assert ledger.status(signal["id"])["status"] == "binance_closed"
 
     asyncio.run(scenario())
+    if outbox_writable:
+        outbox = tmp_path / "data" / "wechat" / "trade-notices.json"
+        content = outbox.read_text(encoding="utf-8")
+        assert "止损挂单被拒绝" in content and "trade-eth:closed" in content
+    else:
+        assert "微信持仓通知写盘失败（trade-eth:protection_issue）" in caplog.messages
+        assert "微信持仓通知写盘失败（trade-eth:closed）" in caplog.messages
 
 
 def test_trade_uses_exchange_clock_for_entry_window_and_ignores_prior_fills_on_settle(tmp_path, monkeypatch):

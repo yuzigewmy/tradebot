@@ -172,9 +172,12 @@ async def read_section(request, section):
     if reader is None:
         return JSONResponse({"error": {"message": "当前运行模式未连接币安合约钱包。"}}, status_code=409, headers=NO_STORE)
     try:
+        data = await reader.read(section)
+        if section == "snapshot":
+            data = data | {"strategy_sizing": {instrument: monitor.position_sizing()
+                                               for instrument, monitor in request.app.state.perpetual.items()}}
         # Keep decimals exact on the wire. The browser rounds only for display.
-        data = jsonable_encoder(await reader.read(section), custom_encoder={Decimal: str})
-        return JSONResponse(data, headers=NO_STORE)
+        return JSONResponse(jsonable_encoder(data, custom_encoder={Decimal: str}), headers=NO_STORE)
     except (Error, BinanceError) as exc:
         code = getattr(exc, "status_code", getattr(exc, "code", None))
         message = f"币安账户暂时无法读取（{code}）。" if isinstance(code, int) else "币安账户暂时无法读取。"

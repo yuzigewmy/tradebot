@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -8,6 +9,9 @@ import httpx
 
 from spot_agent import account_api
 from spot_agent.account_api import AccountReader, BEIJING, analyze_income, income_window, router, snapshot
+from spot_agent.binance_monitor import STRATEGIES, BinanceMonitor
+from spot_agent.binance_sdk import BinanceSettings
+from spot_agent.perpetual_btc import BTC_STRATEGY
 
 
 def test_wallet_budget_and_hedged_exposure_use_different_account_fields():
@@ -57,6 +61,8 @@ def test_account_data_requires_local_same_origin_and_cannot_be_cached():
     app = FastAPI()
     app.include_router(router)
     app.state.account_reader = Reader()
+    app.state.perpetual = {instrument: BinanceMonitor(instrument, SimpleNamespace(client=None), None, None,
+                                                      BinanceSettings("demo"), None) for instrument in STRATEGIES}
     local = TestClient(app, client=("127.0.0.1", 50000))
     remote = TestClient(app, client=("192.168.1.10", 50000))
     headers = {"Sec-Fetch-Site": "same-origin"}
@@ -64,8 +70,18 @@ def test_account_data_requires_local_same_origin_and_cannot_be_cached():
     assert local.get("/api/account/income", headers=headers | {"X-Forwarded-For": "192.168.1.10"}).status_code == 403
     assert remote.get("/api/account", headers=headers).status_code == 403
     response = local.get("/api/account", headers=headers)
-    assert response.json() == {"wallet": "1.00000001"}
+    assert response.json() == {"wallet": "1.00000001", "strategy_sizing": {
+        "BTC-USDT-SWAP": {"risk_percent": 9, "margin_percent": None, "leverage": 15},
+        "ETH-USDT-SWAP": {"risk_percent": 9, "margin_percent": None, "leverage": 15},
+        "SOL-USDT-SWAP": {"risk_percent": 9, "margin_percent": None, "leverage": 10},
+    }}
     assert response.headers["cache-control"] == "no-store"
+
+    app.state.perpetual["BTC-USDT-SWAP"].selected_strategy = BTC_STRATEGY
+    response = local.get("/api/account", headers=headers)
+    assert response.json()["strategy_sizing"]["BTC-USDT-SWAP"] == {
+        "risk_percent": None, "margin_percent": 25, "leverage": 30,
+    }
 
 
 def test_account_reader_attaches_cached_fx_and_handles_fx_failure(monkeypatch):

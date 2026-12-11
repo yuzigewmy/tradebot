@@ -56,7 +56,10 @@ async def lifespan(app):
 
     def forward_trade(notice):
         if bridge is not None:
-            bridge.publish_trade(notice)
+            try:
+                bridge.publish_trade(notice)
+            except OSError:
+                logger.exception("微信持仓通知写盘失败（%s）", notice.key)
 
     runtime = binance_monitors(ROOT / "data", binance, forward_signal, forward_trade)
     async with httpx.AsyncClient() as wechat_client, httpx.AsyncClient() as insight_client, runtime as monitors:

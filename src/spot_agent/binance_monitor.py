@@ -137,24 +137,23 @@ class BinanceMonitor(PerpetualMonitor):
         return (super().signal_is_active(signal, now)
                 and (self.ledger is None or self.ledger.outcome(signal["id"]) is None))
 
-    def view(self):
-        result = super().view()
+    def position_sizing(self):
         if self.selected_strategy == AUTO_REGIME_STRATEGY:
             regime = ((self.evaluation or {}).get("setup") or {}).get("regime")
             lev = regime["active_leverage"] if regime else int(MACRO_PROFILES[MACRO_A1_AGGRESSIVE].leverage)
             risk = regime["active_risk_percent"] if regime else float(ROUTER_S10_RISK_PERCENT)
-            result.update(execution_mode=self.settings.mode, risk_percent=risk, leverage=lev, margin_percent=None)
+            return {"risk_percent": risk, "leverage": lev, "margin_percent": None}
         elif self.selected_strategy in DEDICATED_PROFILES:
             profile = DEDICATED_PROFILES[self.selected_strategy]
-            result.update(execution_mode=self.settings.mode, risk_percent=float(profile.risk_percent),
-                          leverage=int(profile.leverage), margin_percent=None)
+            return {"risk_percent": float(profile.risk_percent), "leverage": int(profile.leverage), "margin_percent": None}
         elif self.selected_strategy in MACRO_PROFILES:
             profile = MACRO_PROFILES[self.selected_strategy]
-            result.update(execution_mode=self.settings.mode, risk_percent=float(profile.risk_percent),
-                          leverage=int(profile.leverage), margin_percent=None)
-        else:
-            result.update(execution_mode=self.settings.mode, margin_percent=MARGIN_PERCENT,
-                          leverage=int(LEVERAGE), risk_percent=None)
+            return {"risk_percent": float(profile.risk_percent), "leverage": int(profile.leverage), "margin_percent": None}
+        return {"risk_percent": None, "leverage": int(LEVERAGE), "margin_percent": MARGIN_PERCENT}
+
+    def view(self):
+        result = super().view()
+        result.update(execution_mode=self.settings.mode, **self.position_sizing())
         for signal in result["signals"]:
             signal["outcome"] = (self.ledger.status(signal["id"]) if self.ledger is not None else {"status": "public_signal"})
         return result

@@ -46,7 +46,7 @@ function drawShock() {
   tone(el("shock-result"), result);
 }
 
-function renderSnapshot({mode, as_of: stamp, wallet, assets, positions, risk, order_plan: plan, fx}) {
+function renderSnapshot({mode, as_of: stamp, wallet, assets, positions, risk, order_plan: plan, strategy_sizing, fx}) {
   const rate = fx ? fx.usd_cny : null;
   currentRate = rate;
   if (balanceCurve) drawBalanceCurve();
@@ -65,11 +65,21 @@ function renderSnapshot({mode, as_of: stamp, wallet, assets, positions, risk, or
   tone(el("unrealized-cny"), rate == null ? 0 : wallet.unrealized);
   el("used-margin").textContent = `${format(wallet.position_margin)} / ${money(wallet.order_margin)}`;
   el("margin-usage").textContent = pct(risk.margin_usage_pct);
-  el("plan-label").textContent = `单笔逐仓预算 · 钱包余额 ${plan.margin_pct}%`;
-  el("plan-margin").textContent = money(plan.margin);
-  el("notional-label").textContent = `计划名义额 · ${plan.leverage} 倍`;
-  el("plan-notional").textContent = money(plan.notional);
-  el("plan-status").textContent = plan.available_covers_margin ? "可用余额覆盖保证金预算" : "可用余额未覆盖非零保证金预算";
+  const sizing = Object.entries(strategy_sizing);
+  el("order-plans").replaceChildren(...sizing.map(([instrument, {risk_percent, margin_percent, leverage}]) => {
+    const row = document.createElement("div");
+    const label = document.createElement("dt");
+    const value = document.createElement("dd");
+    label.textContent = `${instrument.split("-")[0]}USDT 开仓预算`;
+    value.textContent = risk_percent == null ? `钱包余额 ${margin_percent}% · ${leverage} 倍逐仓`
+      : `计划止损风险 ${risk_percent}% · ${leverage} 倍逐仓`;
+    row.append(label, value);
+    return row;
+  }));
+  const usesFixedMargin = sizing.some(([, item]) => item.margin_percent != null);
+  el("plan-status").textContent = usesFixedMargin
+    ? `固定比例策略的保证金预算 ${money(plan.margin)}，名义额 ${money(plan.notional)}。${plan.available_covers_margin ? "可用余额足够。" : "可用余额不足。"}`
+    : "保证金和名义额按每次信号的入场参考价与止损距离计算。";
   el("exposure").textContent = money(risk.gross_notional);
   el("net-exposure").textContent = `${signed(risk.net_notional)} USDT`;
   el("effective-leverage").textContent = risk.gross_leverage == null ? "—" : `${Number(risk.gross_leverage).toFixed(2)} 倍`;

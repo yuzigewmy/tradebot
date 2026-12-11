@@ -11,7 +11,7 @@
   <script>try{const u=new URLSearchParams(location.search).get("theme"),t=u==="light"||u==="dark"?u:localStorage.getItem("tb_theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch{}</script>
   <link rel="stylesheet" href="/static/styles.css?v=7">
   <link rel="stylesheet" href="/static/account.css?v=6">
-  <script defer src="/static/account.js?v=5"></script>
+  <script defer src="/static/account.js?v=6"></script>
   <script defer src="/static/auth-nav.js?v=4"></script>
 </head>
 <body>
@@ -79,9 +79,8 @@
           <dl class="account-details">
             <div><dt>持仓 / 挂单初始保证金</dt><dd id="used-margin"></dd></div>
             <div><dt>初始保证金占权益</dt><dd id="margin-usage"></dd></div>
-            <div><dt id="plan-label">单笔逐仓保证金预算</dt><dd id="plan-margin"></dd></div>
-            <div><dt id="notional-label">计划名义额</dt><dd id="plan-notional"></dd></div>
           </dl>
+          <dl class="account-details" id="order-plans"></dl>
           <p class="quiet account-note" id="plan-status"></p>
         </section>
 
