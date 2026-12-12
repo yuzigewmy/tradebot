@@ -122,7 +122,7 @@ def test_sol_rsi_recovery_requires_a_quiet_daily_close_and_limits_exposure():
         assert setup["engine"] == "sol_1d_rsi_recovery" and setup["side"] == side
         assert setup["stop_atr"] == 1.0 and setup["closed_at"] == end
         assert setup["trailing_atr"] == 2.0 and setup["breakeven_r"] == 1.0
-        assert setup["hold_minutes"] == 28 * 24 * 60 and setup["cooldown_minutes"] == 24 * 60
+        assert setup["hold_minutes"] == 35 * 24 * 60 and setup["cooldown_minutes"] == 24 * 60
         assert setup["stop_anchor"] == daily[-1][3 if sign == 1 else 2]
         now = end + TIMEFRAMES["1m"]
         px = setup["close"]
@@ -144,10 +144,11 @@ def test_sol_rsi_recovery_requires_a_quiet_daily_close_and_limits_exposure():
 def test_sol_daily_flip_takes_priority_over_simultaneous_rsi_recovery():
     end = 20000 * TIMEFRAMES["1d"]
     setup = dedicated_setup(_sol_reversal(end, 1, 6), SOL_DAILY_ST30)
-    trend, recovery, _ = setup["engines"]
+    trend, recovery, *_ = setup["engines"]
     assert recovery["quiet"] and recovery["side"] == "long"
     assert trend["active"] and not recovery["active"]
-    assert setup["engine"] == "m4_1d_st30" and setup["stop_atr"] == 2.5
+    assert setup["engine"] == "m4_1d_st30" and setup["stop_atr"] == 1.0
+    assert setup["hold_minutes"] == 35 * 24 * 60 and setup["trailing_atr"] == 2.8
 
 
 def test_sol_four_hour_rsi_requires_daily_trend_and_uses_four_hour_risk_terms():
@@ -164,9 +165,50 @@ def test_sol_four_hour_rsi_requires_daily_trend_and_uses_four_hour_risk_terms():
         assert setup["timeframe"] == "4h" and setup["closed_at"] == end and setup["close"] == h4[-1][4]
         assert setup["stop_atr"] == 1.5 and setup["target_r"] == 8
         assert setup["trailing_atr"] == 2.5 and setup["breakeven_r"] == 1.5
-        assert setup["hold_minutes"] == 7 * 24 * 60 and setup["cooldown_minutes"] == 12 * 60
+        assert setup["hold_minutes"] == 5 * 24 * 60 and setup["cooldown_minutes"] == 12 * 60
         windows["1d"] = _bars("1d", 160, daily_end, step=-sign * 0.15)
         assert dedicated_setup(windows, SOL_DAILY_ST30)["strategy"] is None
+
+
+def test_sol_low_volume_rsi_needs_a_fresh_cross_and_aligned_daily_trend():
+    daily_end = 20000 * TIMEFRAMES["1d"]
+    end = daily_end + TIMEFRAMES["4h"]
+    for sign, side in ((1, "long"), (-1, "short")):
+        h4 = _bars("4h", 160, end, start_price=120, step=-sign * 0.1)
+        daily = _bars("1d", 160, daily_end, step=sign * 0.15)
+        windows = {"1d": daily, "4h": h4}
+        original = h4[-2].copy()
+        for row, jump in ((h4[-2], 0.9), (h4[-1], 1.5)):
+            row[1:5] = [price + sign * jump for price in row[1:5]]
+        assert dedicated_setup(windows, SOL_DAILY_ST30)["strategy"] is None
+        h4[-1][5] = 80
+        setup = dedicated_setup(windows, SOL_DAILY_ST30)
+        assert setup["engine"] == "sol_4h_low_volume_rsi" and setup["side"] == side
+        assert setup["closed_at"] == end and setup["timeframe"] == "4h"
+        assert setup["stop_atr"] == 1.5 and setup["target_r"] == 8
+        assert setup["hold_minutes"] == 5 * 24 * 60 and setup["cooldown_minutes"] == 12 * 60
+        assert setup["stop_anchor"] == h4[-1][3 if sign == 1 else 2]
+        opposite = _bars("1d", 160, daily_end, step=-sign * 0.15)
+        assert dedicated_setup(windows | {"1d": opposite}, SOL_DAILY_ST30)["strategy"] is None
+        next_bar = h4[-1].copy()
+        next_bar[0] += TIMEFRAMES["4h"]
+        assert dedicated_setup(windows | {"4h": h4[1:] + [next_bar]}, SOL_DAILY_ST30)["strategy"] is None
+        # Both RSI periods cross on the same bar. Only the original signal may fire.
+        h4[-2] = original
+        setup = dedicated_setup(windows, SOL_DAILY_ST30)
+        assert setup["engine"] == "sol_4h_rsi_recovery"
+        assert [e["engine"] for e in setup["engines"] if e["active"]] == [setup["engine"]]
+
+
+def test_sol_changes_leave_btc_and_eth_policy_ids_unchanged(monkeypatch):
+    from spot_agent import perpetual_dedicated as dedicated
+
+    for field, value in (("SOL_ST_BRACKETS", dedicated.ST1D30_BRACKETS), ("SOL_H4_LOW_VOLUME_PERIOD", 20)):
+        with monkeypatch.context() as patch:
+            patch.setattr(dedicated, field, value)
+            for key, profile in DEDICATED_PROFILES.items():
+                changed = dedicated._policy_id(profile) != dedicated.DEDICATED_POLICIES[key].policy_id
+                assert changed == (key == SOL_DAILY_ST30)
 
 
 def test_sol_daily_rsi_wins_when_four_hour_recovery_also_qualifies():
@@ -175,7 +217,7 @@ def test_sol_daily_rsi_wins_when_four_hour_recovery_also_qualifies():
     h4 = _bars("4h", 160, end, step=0.1)
     h4[-1][1:5] = [price - 0.9 for price in h4[-1][1:5]]
     setup = dedicated_setup(windows | {"4h": h4}, SOL_DAILY_ST30)
-    _, daily, hourly = setup["engines"]
+    _, daily, hourly, _ = setup["engines"]
     assert hourly["trend_pass"] and not hourly["active"]
     assert daily["active"] and setup["side"] == "long" and setup["timeframe"] == "1d"
 

@@ -24,6 +24,9 @@ SOL_RSI_LONG, SOL_RSI_SHORT = 45, 55
 SOL_RSI_LOOKBACK = 60
 SOL_H4_ENGINE = "sol_4h_rsi_recovery"
 SOL_H4_LONG, SOL_H4_SHORT = 30, 70
+SOL_H4_LOW_VOLUME_ENGINE = "sol_4h_low_volume_rsi"
+SOL_H4_LOW_VOLUME_PERIOD = 21
+SOL_H4_LOW_VOLUME_LONG, SOL_H4_LOW_VOLUME_SHORT = 37.5, 62.5
 
 DEDICATED_VERSION = "perpetual-dedicated/v1"
 
@@ -39,13 +42,15 @@ ST14_BRACKETS = Brackets(3.2, 9.0, 336 * 60, 3.5)
 ST14_BREAKEVEN_R = 1.6
 ST14_COOLDOWN_MINUTES = 16 * 60
 
+# Keep the original shared terms in BTC and ETH policy IDs.
 ST1D30_BRACKETS = Brackets(2.5, 12.0, 960 * 60, 2.8)
 ST1D30_BREAKEVEN_R = 1.5
 ST1D30_COOLDOWN_MINUTES = 24 * 60
 
-SOL_RSI_BRACKETS = Brackets(1.0, 12.0, 28 * 24 * 60, 2.0)
+SOL_ST_BRACKETS = Brackets(1.0, 12.0, 35 * 24 * 60, 2.8)
+SOL_RSI_BRACKETS = Brackets(1.0, 12.0, 35 * 24 * 60, 2.0)
 SOL_RSI_BREAKEVEN_R = 1.0
-SOL_H4_BRACKETS = Brackets(1.5, 8.0, 7 * 24 * 60, 2.5)
+SOL_H4_BRACKETS = Brackets(1.5, 8.0, 5 * 24 * 60, 2.5)
 SOL_H4_BREAKEVEN_R = 1.5
 SOL_H4_COOLDOWN_MINUTES = 12 * 60
 
@@ -82,7 +87,8 @@ DEDICATED_PROFILES = {
     SOL_DAILY_ST30: DedicatedProfile(
         SOL_DAILY_ST30, "SOL-USDT-SWAP", "SOL 日线超趋势 + 日线与 4H RSI 回穿",
         "日线 Supertrend(10,3.0) 翻转优先，低波动时日线 RSI(14) 上穿 45 做多、下穿 55 做空。"
-        "日线收盘高于 EMA50 时，4H RSI 上穿 30 做多，低于 EMA50 时下穿 70 做空。"
+        "日线收盘高于 EMA50 时，4H RSI(14) 上穿 30 做多，低于 EMA50 时下穿 70 做空。"
+        "4H 成交量低于前 20 根均量时，也接受同方向 RSI(21) 上穿 37.5 或下穿 62.5。"
         "单笔风险上限 9%，10 倍逐仓，名义仓位上限为钱包余额的 1 倍，止损上限 8.5%。",
         Decimal("10"), Decimal("9"), Decimal("1"), 0.085,
     ),
@@ -101,10 +107,13 @@ def _policy_id(profile):
         "entry_window": FIXED_ENTRY_WINDOW,
     }
     if profile.strategy == SOL_DAILY_ST30:
+        terms["st1d30"] = asdict(SOL_ST_BRACKETS)
         terms[SOL_RSI_ENGINE] = [SOL_RSI_LONG, SOL_RSI_SHORT, SOL_RSI_LOOKBACK,
                                  asdict(SOL_RSI_BRACKETS), SOL_RSI_BREAKEVEN_R]
         terms[SOL_H4_ENGINE] = [SOL_H4_LONG, SOL_H4_SHORT, "1d_ema50", asdict(SOL_H4_BRACKETS),
                                 SOL_H4_BREAKEVEN_R, SOL_H4_COOLDOWN_MINUTES]
+        terms[SOL_H4_LOW_VOLUME_ENGINE] = [SOL_H4_LOW_VOLUME_PERIOD, SOL_H4_LOW_VOLUME_LONG,
+                                           SOL_H4_LOW_VOLUME_SHORT, "below_prior_20_bar_mean"]
     return hashlib.sha256(json.dumps(terms, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -294,12 +303,20 @@ def dedicated_setup(windows, strategy):
         rsi_side = _rsi_recovery(d1["rsi"], SOL_RSI_LONG, SOL_RSI_SHORT)
         recovery = on_daily_close and not flip and atr_ok and quiet and rsi_side != "mixed"
         d1_close = float(d1["close"][-1])
+        trend_side = "long" if d1_close > d1["slow"][-1] else "short" if d1_close < d1["slow"][-1] else "mixed"
         h4_side = _rsi_recovery(h4["rsi"], SOL_H4_LONG, SOL_H4_SHORT)
-        trend_pass = ((h4_side == "long" and d1_close > d1["slow"][-1])
-                      or (h4_side == "short" and d1_close < d1["slow"][-1]))
-        h4_recovery = not valid and not recovery and h4_atr_ok and trend_pass
-        if h4_recovery:
-            chosen, side, brackets = SOL_H4_ENGINE, h4_side, SOL_H4_BRACKETS
+        trend_pass = h4_side != "mixed" and h4_side == trend_side
+        slow_rsi = talib.RSI(h4["close"], SOL_H4_LOW_VOLUME_PERIOD)
+        slow_side = _rsi_recovery(slow_rsi, SOL_H4_LOW_VOLUME_LONG, SOL_H4_LOW_VOLUME_SHORT)
+        low_volume = h4["volume_ratio"][-1] < 1
+        slow_pass = slow_side != "mixed" and slow_side == trend_side
+        h4_ready = not valid and not recovery and h4_atr_ok
+        h4_recovery = h4_ready and trend_pass
+        slow_recovery = h4_ready and not trend_pass and low_volume and slow_pass
+        use_h4 = h4_recovery or slow_recovery
+        if use_h4:
+            chosen = SOL_H4_ENGINE if h4_recovery else SOL_H4_LOW_VOLUME_ENGINE
+            side, brackets = trend_side, SOL_H4_BRACKETS
             breakeven, cooldown = SOL_H4_BREAKEVEN_R, SOL_H4_COOLDOWN_MINUTES
             raw_anchor = h4["low"][-1] if side == "long" else h4["high"][-1]
         elif recovery:
@@ -308,14 +325,14 @@ def dedicated_setup(windows, strategy):
             raw_anchor = d1["low"][-1] if side == "long" else d1["high"][-1]
         else:
             chosen = "m4_1d_st30" if valid else None
-            side, brackets = st_side, ST1D30_BRACKETS
+            side, brackets = st_side, SOL_ST_BRACKETS
             breakeven, cooldown = ST1D30_BREAKEVEN_R, ST1D30_COOLDOWN_MINUTES
             raw_anchor = float(st_lower[-1]) if side == "long" else float(st_upper[-1]) if side == "short" else d1_close
-        close = h4_close if h4_recovery else d1_close
+        close = h4_close if use_h4 else d1_close
         return {
             "strategy": strategy if chosen else None, "engine": chosen, "side": side,
-            "timeframe": "4h" if h4_recovery else "1d", "closed_at": h4_closed if h4_recovery else d1_closed,
-            "close": close, "atr": h4_atr if h4_recovery else d1_atr, "stop_anchor": _stop_anchor(raw_anchor, close, side),
+            "timeframe": "4h" if use_h4 else "1d", "closed_at": h4_closed if use_h4 else d1_closed,
+            "close": close, "atr": h4_atr if use_h4 else d1_atr, "stop_anchor": _stop_anchor(raw_anchor, close, side),
             "breakeven_r": breakeven, "trailing_atr": brackets.trailing_atr,
             "target_r": brackets.target_r, "stop_atr": brackets.stop_atr,
             "hold_minutes": brackets.hold, "cooldown_minutes": cooldown,
@@ -328,6 +345,9 @@ def dedicated_setup(windows, strategy):
                 {"engine": SOL_H4_ENGINE, "label": "4H 顺势 RSI 回穿", "timeframe": "4h", "side": h4_side,
                  "closed_at": h4_closed, "trend_pass": bool(trend_pass), "rsi": float(h4["rsi"][-1]),
                  "active": bool(h4_recovery)},
+                {"engine": SOL_H4_LOW_VOLUME_ENGINE, "label": "4H 缩量 RSI 回穿", "timeframe": "4h", "side": slow_side,
+                 "closed_at": h4_closed, "trend_pass": bool(slow_pass), "rsi": float(slow_rsi[-1]),
+                 "low_volume": bool(low_volume), "active": bool(slow_recovery)},
             ],
         }
 

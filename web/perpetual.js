@@ -34,6 +34,7 @@ const engines = {
   s4_pullback: "S4 顺势回踩", s3_keltner: "S3 通道突破", m3_4h_supertrend: "M3 4H超趋势", m5_1d_donchian: "M5 1D唐奇安CTA",
   m7_4h_squeeze: "4H TTM压缩突破", m2_1d_donchian20: "1D 唐奇安20", m7_4h_st14_38: "4H 宽超趋势", m4_1d_st30: "1D 宽超趋势",
   sol_1d_rsi_recovery: "日线低波动 RSI 回穿", sol_4h_rsi_recovery: "4H 顺势 RSI 回穿",
+  sol_4h_low_volume_rsi: "4H 缩量 RSI 回穿",
 };
 const statusLabels = {stopped: "已停止", online: "行情在线", connecting: "连接中", reconnecting: "重连中", error: "监控异常"};
 const outcomeLabels = {
@@ -216,8 +217,15 @@ function renderEvidence(fixedSignal) {
       }
       if (item.engine === "sol_4h_rsi_recovery") {
         return metric(item.label, [
-          `RSI ${item.rsi.toFixed(1)}`,
+          `RSI(14) ${item.rsi.toFixed(1)}`,
           item.active ? `日线 EMA50 同向 · ${sides[item.side]}` : "日线 EMA50 上方等上穿 30，下方等下穿 70",
+        ].join(" · "));
+      }
+      if (item.engine === "sol_4h_low_volume_rsi") {
+        return metric(item.label, [
+          `RSI(21) ${item.rsi.toFixed(1)}`,
+          item.low_volume ? "成交量低于前 20 根均量" : "未缩量",
+          item.active ? `日线 EMA50 同向 · ${sides[item.side]}` : "日线 EMA50 上方等上穿 37.5，下方等下穿 62.5",
         ].join(" · "));
       }
       if (item.engine === "sol_1d_rsi_recovery") {
