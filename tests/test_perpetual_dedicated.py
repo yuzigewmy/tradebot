@@ -100,6 +100,54 @@ def test_eth_wide_supertrend_and_sol_daily_supertrend():
     assert DEDICATED_PROFILES[SOL_DAILY_ST30].max_stop_pct == 0.085
 
 
+def _sol_reversal(end, sign, jump):
+    daily = _bars("1d", 160, end, start_price=120, step=-sign * 0.1, spread=2.5)
+    for row in daily[-30:]:
+        row[2:4] = [row[4] + 0.6, row[4] - 0.6]
+    daily[-1][1:5] = [price + sign * jump for price in daily[-1][1:5]]
+    return {"1d": daily, "4h": _bars("4h", 160, end)}
+
+
+def test_sol_rsi_recovery_requires_a_quiet_daily_close_and_limits_exposure():
+    from spot_agent.perpetual_market import InstrumentRules
+    from spot_agent.perpetual_regime_terms import CAPITAL
+
+    end = 20000 * TIMEFRAMES["1d"]
+    rules = BinanceRules(*map(Decimal, ("0.01", "0.01", "0.01", "80000", "5")))
+    paper_rules = InstrumentRules(*map(Decimal, ("0.01", "1", "1", "1", "10000", "0.004", "50")))
+    for sign, side in ((1, "long"), (-1, "short")):
+        windows = _sol_reversal(end, sign, 1.5)
+        daily = windows["1d"]
+        setup = dedicated_setup(windows, SOL_DAILY_ST30)
+        assert setup["engine"] == "sol_1d_rsi_recovery" and setup["side"] == side
+        assert setup["stop_atr"] == 1.25 and setup["closed_at"] == end
+        assert setup["stop_anchor"] == daily[-1][3 if sign == 1 else 2]
+        now = end + TIMEFRAMES["1m"]
+        px = setup["close"]
+        quote = {"bid": px, "ask": px, "last": px, "mark": px, "bid_size": 5000, "ask_size": 5000,
+                 "ticker_at": now, "funding_at": now + 60_000}
+        plan, issue = dedicated_signal_candidate("SOL-USDT-SWAP", SOL_DAILY_ST30, setup, quote, rules, now, binance=True)
+        assert issue is None and plan["max_notional_multiple"] == 1 and plan["leverage"] == 10
+        assert sign * (plan["entry"] - plan["stop_loss"]) > 0
+        assert sign * (plan["take_profit"] - plan["entry"]) > 0
+        paper, issue = dedicated_signal_candidate("SOL-USDT-SWAP", SOL_DAILY_ST30, setup, quote, paper_rules, now)
+        assert issue is None and 0 < paper["contracts"] * paper["entry"] <= float(CAPITAL)
+
+        later = windows | {"4h": _bars("4h", 160, end + TIMEFRAMES["4h"])}
+        assert dedicated_setup(later, SOL_DAILY_ST30)["strategy"] is None
+        daily[-1][2:4] = [px + 30, px - 30]
+        assert dedicated_setup(windows, SOL_DAILY_ST30)["strategy"] is None
+
+
+def test_sol_daily_flip_takes_priority_over_simultaneous_rsi_recovery():
+    end = 20000 * TIMEFRAMES["1d"]
+    setup = dedicated_setup(_sol_reversal(end, 1, 6), SOL_DAILY_ST30)
+    trend, recovery = setup["engines"]
+    assert recovery["quiet"] and recovery["side"] == "long"
+    assert trend["active"] and not recovery["active"]
+    assert setup["engine"] == "m4_1d_st30" and setup["stop_atr"] == 2.5
+
+
 def test_dedicated_setups_include_finite_stop_anchor_compatible_with_trade_agent():
     import json
     import math
@@ -140,6 +188,7 @@ def test_sol_short_caps_take_profit_positive_enforces_max_notional_and_allows_mi
              "bid_size": 5000.0, "ask_size": 5000.0, "ticker_at": now + 2000, "funding_at": now + 60_000}
     cand, issue = dedicated_signal_candidate("SOL-USDT-SWAP", SOL_DAILY_ST30, setup_short, quote, b_rules, now, binance=True)
     assert issue is None
+    assert cand["max_notional_multiple"] == 7
     assert cand["stop_loss"] > cand["entry"] > cand["take_profit"] > 0
     assert cand["take_profit"] >= cand["entry"] * 0.29
 

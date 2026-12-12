@@ -18,7 +18,12 @@ from .perpetual_regime_terms import CAPITAL, CLOCK_SKEW_MS, ENTRY_ISSUES, FIXED_
 BTC_SQUEEZE_DON14 = "btc_squeeze_don14"   # D3 BTC: 4H TTM Squeeze + 1D Donchian(14)
 BTC_DAILY_DON20 = "btc_daily_don20"       # D6 BTC: 1D Donchian(20) Turtle CTA
 ETH_WIDE_ST_DON14 = "eth_wide_st_don14"   # D3/D6 ETH: 4H Wide Supertrend(14,3.8) + 1D Donchian(14)
-SOL_DAILY_ST30 = "sol_daily_st30"         # D3/D6 SOL: 1D Wide Supertrend(10,3.0)
+SOL_DAILY_ST30 = "sol_daily_st30"         # SOL: daily Supertrend with low-volatility RSI recovery
+SOL_RSI_ENGINE = "sol_1d_rsi_recovery"
+SOL_RSI_LONG, SOL_RSI_SHORT = 45, 55
+SOL_RSI_LOOKBACK = 60
+SOL_RSI_STOP_ATR = 1.25
+SOL_RSI_MAX_NOTIONAL = Decimal("1")
 
 DEDICATED_VERSION = "perpetual-dedicated/v1"
 
@@ -69,8 +74,9 @@ DEDICATED_PROFILES = {
         Decimal("15"), Decimal("9"), Decimal("10"), 0.050,
     ),
     SOL_DAILY_ST30: DedicatedProfile(
-        SOL_DAILY_ST30, "SOL-USDT-SWAP", "SOL 专属 D3/D6 · 1D宽超趋势 ST(10,3.0)",
-        "SOL 专属 D3/D6：1D Supertrend(10,3.0) 宏观趋势跟踪，单笔风险 9% × 10 倍逐仓（名义上限 7 倍，止损上限 8.5%）",
+        SOL_DAILY_ST30, "SOL-USDT-SWAP", "SOL 日线超趋势 + 低波动 RSI 回穿",
+        "SOL 日线 Supertrend(10,3.0) 翻转优先，低波动时 RSI(14) 上穿 45 做多、下穿 55 做空。"
+        "单笔风险上限 9%，10 倍逐仓，超趋势和 RSI 的名义仓位上限分别为钱包余额的 7 倍和 1 倍，止损上限 8.5%。",
         Decimal("10"), Decimal("9"), Decimal("7"), 0.085,
     ),
 }
@@ -78,7 +84,7 @@ DEDICATED_STRATEGIES = tuple(DEDICATED_PROFILES)
 
 
 def _policy_id(profile):
-    return hashlib.sha256(json.dumps({
+    terms = {
         "version": DEDICATED_VERSION, "strategy": profile.strategy, "instrument": profile.instrument,
         "leverage": str(profile.leverage), "risk_percent": str(profile.risk_percent),
         "max_notional_multiple": str(profile.max_notional_multiple),
@@ -86,7 +92,10 @@ def _policy_id(profile):
         "sq4h": asdict(SQ4H_BRACKETS), "don20": asdict(DON20_BRACKETS),
         "st14": asdict(ST14_BRACKETS), "st1d30": asdict(ST1D30_BRACKETS), "don14": asdict(M5_BRACKETS),
         "entry_window": FIXED_ENTRY_WINDOW,
-    }, sort_keys=True).encode()).hexdigest()[:12]
+    }
+    if profile.strategy == SOL_DAILY_ST30:
+        terms[SOL_RSI_ENGINE] = [SOL_RSI_LONG, SOL_RSI_SHORT, SOL_RSI_LOOKBACK, SOL_RSI_STOP_ATR, str(SOL_RSI_MAX_NOTIONAL)]
+    return hashlib.sha256(json.dumps(terms, sort_keys=True).encode()).hexdigest()[:12]
 
 
 DEDICATED_POLICIES = {
@@ -261,22 +270,37 @@ def dedicated_setup(windows, strategy):
         on_daily_close = h4_closed == d1_closed
         flip = st_cur in (1, -1) and st_cur != st_prev
         valid = on_daily_close and flip and atr_ok
-        side = "long" if st_cur == 1 else "short" if st_cur == -1 else "mixed"
-        chosen = "m4_1d_st30" if valid else None
+        st_side = "long" if st_cur == 1 else "short" if st_cur == -1 else "mixed"
+        relative_atr = d1["atr"] / d1["close"]
+        quiet = relative_atr[-1] < np.median(relative_atr[-SOL_RSI_LOOKBACK - 1:-1])
+        prev_rsi, rsi = d1["rsi"][-2:]
+        rsi_side = "mixed"
+        if prev_rsi <= SOL_RSI_LONG < rsi:
+            rsi_side = "long"
+        elif prev_rsi >= SOL_RSI_SHORT > rsi:
+            rsi_side = "short"
+        recovery = on_daily_close and not flip and atr_ok and quiet and rsi_side != "mixed"
+        chosen = "m4_1d_st30" if valid else SOL_RSI_ENGINE if recovery else None
+        side = rsi_side if recovery else st_side
         d1_close = float(d1["close"][-1])
-        raw_anchor = float(st_lower[-1]) if side == "long" else float(st_upper[-1]) if side == "short" else d1_close
+        if recovery:
+            raw_anchor = d1["low"][-1] if side == "long" else d1["high"][-1]
+        else:
+            raw_anchor = float(st_lower[-1]) if side == "long" else float(st_upper[-1]) if side == "short" else d1_close
         stop_anchor = _stop_anchor(raw_anchor, d1_close, side)
         return {
             "strategy": strategy if chosen else None, "engine": chosen, "side": side,
             "timeframe": "1d", "closed_at": d1_closed, "close": d1_close, "atr": d1_atr,
             "stop_anchor": stop_anchor,
             "breakeven_r": ST1D30_BREAKEVEN_R, "trailing_atr": ST1D30_BRACKETS.trailing_atr,
-            "target_r": ST1D30_BRACKETS.target_r, "stop_atr": ST1D30_BRACKETS.stop_atr,
+            "target_r": ST1D30_BRACKETS.target_r, "stop_atr": SOL_RSI_STOP_ATR if recovery else ST1D30_BRACKETS.stop_atr,
             "hold_minutes": ST1D30_BRACKETS.hold, "cooldown_minutes": ST1D30_COOLDOWN_MINUTES,
             "engines": [
-                {"engine": "m4_1d_st30", "label": "1D 宽超趋势 ST(10,3.0)", "timeframe": "1d", "side": side,
+                {"engine": "m4_1d_st30", "label": "1D 宽超趋势 ST(10,3.0)", "timeframe": "1d", "side": st_side,
                  "closed_at": d1_closed, "trend_pass": st_cur != 0,
                  "flip_pass": bool(flip), "st_dir": st_cur, "active": bool(valid)},
+                {"engine": SOL_RSI_ENGINE, "label": "1D 低波动 RSI 回穿", "timeframe": "1d", "side": rsi_side,
+                 "closed_at": d1_closed, "quiet": bool(quiet), "rsi": float(rsi), "active": bool(recovery)},
             ],
         }
 
@@ -313,6 +337,7 @@ def dedicated_signal_candidate(instrument, strategy, setup, market_quote, rules,
     if stop <= 0 or target <= 0 or risk <= 0 or reward <= 0:
         return None, "计算得到的止盈止损价位无效"
     exit_at = entry_at + setup["hold_minutes"] * MINUTE
+    notional_limit = SOL_RSI_MAX_NOTIONAL if setup["engine"] == SOL_RSI_ENGINE else profile.max_notional_multiple
 
     candidate = {
         "side": side, "strategy": strategy, "engine": setup["engine"], "closed_at": closed_at,
@@ -324,7 +349,7 @@ def dedicated_signal_candidate(instrument, strategy, setup, market_quote, rules,
         "funding_cost_rate": 0.0, "policy_id": policy.policy_id, "policy_version": DEDICATED_VERSION,
         "entry_reference": f"best_{entry_side}", "exit_reference": "last_trade",
         "risk_percent": float(profile.risk_percent), "leverage": int(profile.leverage),
-        "max_notional_multiple": float(profile.max_notional_multiple),
+        "max_notional_multiple": float(notional_limit),
         "cooldown_minutes": setup["cooldown_minutes"],
     }
     if binance:
@@ -334,7 +359,7 @@ def dedicated_signal_candidate(instrument, strategy, setup, market_quote, rules,
 
     account = PaperAccount({instrument: rules}, cash=CAPITAL, leverage=profile.leverage,
                            risk=profile.risk_percent / Decimal("100"),
-                           max_notional_multiple=profile.max_notional_multiple)
+                           max_notional_multiple=notional_limit)
     state = account.enter(instrument, candidate, market_quote | {entry_side: entry}, now)
     if state != "entered":
         return None, ENTRY_ISSUES[state]
