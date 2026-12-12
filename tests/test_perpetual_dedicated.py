@@ -120,7 +120,9 @@ def test_sol_rsi_recovery_requires_a_quiet_daily_close_and_limits_exposure():
         daily = windows["1d"]
         setup = dedicated_setup(windows, SOL_DAILY_ST30)
         assert setup["engine"] == "sol_1d_rsi_recovery" and setup["side"] == side
-        assert setup["stop_atr"] == 1.25 and setup["closed_at"] == end
+        assert setup["stop_atr"] == 1.0 and setup["closed_at"] == end
+        assert setup["trailing_atr"] == 2.0 and setup["breakeven_r"] == 1.0
+        assert setup["hold_minutes"] == 28 * 24 * 60 and setup["cooldown_minutes"] == 24 * 60
         assert setup["stop_anchor"] == daily[-1][3 if sign == 1 else 2]
         now = end + TIMEFRAMES["1m"]
         px = setup["close"]
@@ -142,10 +144,40 @@ def test_sol_rsi_recovery_requires_a_quiet_daily_close_and_limits_exposure():
 def test_sol_daily_flip_takes_priority_over_simultaneous_rsi_recovery():
     end = 20000 * TIMEFRAMES["1d"]
     setup = dedicated_setup(_sol_reversal(end, 1, 6), SOL_DAILY_ST30)
-    trend, recovery = setup["engines"]
+    trend, recovery, _ = setup["engines"]
     assert recovery["quiet"] and recovery["side"] == "long"
     assert trend["active"] and not recovery["active"]
     assert setup["engine"] == "m4_1d_st30" and setup["stop_atr"] == 2.5
+
+
+def test_sol_four_hour_rsi_requires_daily_trend_and_uses_four_hour_risk_terms():
+    daily_end = 20000 * TIMEFRAMES["1d"]
+    end = daily_end + TIMEFRAMES["4h"]
+    for sign, side in ((1, "long"), (-1, "short")):
+        h4 = _bars("4h", 160, end, start_price=120, step=-sign * 0.1)
+        daily = _bars("1d", 160, daily_end, step=sign * 0.15)
+        windows = {"1d": daily, "4h": h4}
+        assert dedicated_setup(windows, SOL_DAILY_ST30)["strategy"] is None
+        h4[-1][1:5] = [price + sign * 0.9 for price in h4[-1][1:5]]
+        setup = dedicated_setup(windows, SOL_DAILY_ST30)
+        assert setup["engine"] == "sol_4h_rsi_recovery" and setup["side"] == side
+        assert setup["timeframe"] == "4h" and setup["closed_at"] == end and setup["close"] == h4[-1][4]
+        assert setup["stop_atr"] == 1.5 and setup["target_r"] == 8
+        assert setup["trailing_atr"] == 2.5 and setup["breakeven_r"] == 1.5
+        assert setup["hold_minutes"] == 7 * 24 * 60 and setup["cooldown_minutes"] == 12 * 60
+        windows["1d"] = _bars("1d", 160, daily_end, step=-sign * 0.15)
+        assert dedicated_setup(windows, SOL_DAILY_ST30)["strategy"] is None
+
+
+def test_sol_daily_rsi_wins_when_four_hour_recovery_also_qualifies():
+    end = 20000 * TIMEFRAMES["1d"]
+    windows = _sol_reversal(end, 1, 1.5)
+    h4 = _bars("4h", 160, end, step=0.1)
+    h4[-1][1:5] = [price - 0.9 for price in h4[-1][1:5]]
+    setup = dedicated_setup(windows | {"4h": h4}, SOL_DAILY_ST30)
+    _, daily, hourly = setup["engines"]
+    assert hourly["trend_pass"] and not hourly["active"]
+    assert daily["active"] and setup["side"] == "long" and setup["timeframe"] == "1d"
 
 
 def test_dedicated_setups_include_finite_stop_anchor_compatible_with_trade_agent():
@@ -188,7 +220,7 @@ def test_sol_short_caps_take_profit_positive_enforces_max_notional_and_allows_mi
              "bid_size": 5000.0, "ask_size": 5000.0, "ticker_at": now + 2000, "funding_at": now + 60_000}
     cand, issue = dedicated_signal_candidate("SOL-USDT-SWAP", SOL_DAILY_ST30, setup_short, quote, b_rules, now, binance=True)
     assert issue is None
-    assert cand["max_notional_multiple"] == 7
+    assert cand["max_notional_multiple"] == 1
     assert cand["stop_loss"] > cand["entry"] > cand["take_profit"] > 0
     assert cand["take_profit"] >= cand["entry"] * 0.29
 

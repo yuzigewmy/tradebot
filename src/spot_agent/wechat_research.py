@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .agent import AgentError, astream_response, model_configured, responses_config
 from .contracts import AnalyzeInput, TIMEFRAMES
-from .perpetual_dedicated import DEDICATED_PROFILES, SOL_DAILY_ST30, SOL_RSI_ENGINE, SOL_RSI_MAX_NOTIONAL
+from .perpetual_dedicated import DEDICATED_PROFILES, SOL_DAILY_ST30, SOL_H4_ENGINE, SOL_RSI_ENGINE
 from .perpetual_dual import DUAL_LEVERAGE, DUAL_MARGIN_PERCENT, DUAL_MAX_STOP_PCT
 from .perpetual_macro import MACRO_PROFILES
 from .perpetual_market import MarketError, closed_windows, now_ms
@@ -40,7 +40,7 @@ ENGINES = {"s4_pullback": "S4 顺势回踩", "s3_keltner": "S3 通道突破",
            "m3_4h_supertrend": "M3 4H超趋势", "m5_1d_donchian": "M5 1D唐奇安CTA",
            "m7_4h_squeeze": "4H TTM压缩突破", "m2_1d_donchian20": "1D 唐奇安20 慢速海龟",
            "m7_4h_st14_38": "4H 宽超趋势 ST(14,3.8)", "m4_1d_st30": "1D 宽超趋势 ST(10,3.0)",
-           SOL_RSI_ENGINE: "1D 低波动 RSI 回穿"}
+           SOL_RSI_ENGINE: "1D 低波动 RSI 回穿", SOL_H4_ENGINE: "4H 顺势 RSI 回穿"}
 
 
 def time_label(ts):
@@ -54,7 +54,7 @@ def signal_message(signal):
     exchange = signal.get("exchange", "Binance")
     if exchange == "Binance":
         mode = {"off": "待机", "quotes": "行情", "demo": "Demo", "live": "实盘"}.get(signal.get("execution_mode"), "行情")
-        if signal.get("engine") == SOL_RSI_ENGINE:
+        if signal["strategy"] == SOL_DAILY_ST30 and "max_notional_multiple" in signal:
             position = (f"\n计划逐仓　单笔风险上限 {signal['risk_percent']:g}% × {signal['leverage']} 倍"
                         f" · 名义仓位上限为钱包余额的 {signal['max_notional_multiple']:g} 倍")
         elif "risk_percent" in signal:
@@ -302,8 +302,6 @@ class WechatResearch:
                             elif m.selected_strategy in DEDICATED_PROFILES:
                                 p = DEDICATED_PROFILES[m.selected_strategy]
                                 item["sizing"] = f"单笔止损风险 {p.risk_percent}% × {int(p.leverage)} 倍逐仓（名义敞口上限 {p.max_notional_multiple} 倍）"
-                                if m.selected_strategy == SOL_DAILY_ST30:
-                                    item["sizing"] += f"，其中 RSI 信号名义敞口上限 {SOL_RSI_MAX_NOTIONAL} 倍"
                             elif m.selected_strategy in MACRO_PROFILES:
                                 p = MACRO_PROFILES[m.selected_strategy]
                                 item["sizing"] = f"单笔止损风险 {p.risk_percent}% × {int(p.leverage)} 倍逐仓（名义敞口上限 {p.max_notional_multiple} 倍）"
