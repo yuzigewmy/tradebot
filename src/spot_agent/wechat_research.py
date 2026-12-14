@@ -14,8 +14,10 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .agent import AgentError, astream_response, model_configured, responses_config
 from .contracts import AnalyzeInput, TIMEFRAMES
-from .perpetual_dedicated import (DEDICATED_PROFILES, SOL_DAILY_ST30, SOL_H4_ENGINE, SOL_H4_LOW_VOLUME_ENGINE,
-                                  SOL_RSI_ENGINE)
+from .perpetual_dedicated import (ADA_DAILY_SWEEP, ADA_SWEEP_ENGINE, DEDICATED_PROFILES,
+                                  DOGE_DON10_RSI, DOGE_DON_ENGINE, DOGE_H4_ENGINE,
+                                  DOGE_RSI_ENGINE, SOL_DAILY_ST30, SOL_H4_ENGINE, SOL_H4_LOW_VOLUME_ENGINE,
+                                  SOL_RSI_ENGINE, XRP_BB_ENGINE, XRP_DAILY_BB)
 from .perpetual_dual import DUAL_LEVERAGE, DUAL_MARGIN_PERCENT, DUAL_MAX_STOP_PCT
 from .perpetual_macro import MACRO_PROFILES
 from .perpetual_market import MarketError, closed_windows, now_ms
@@ -42,7 +44,9 @@ ENGINES = {"s4_pullback": "S4 顺势回踩", "s3_keltner": "S3 通道突破",
            "m7_4h_squeeze": "4H TTM压缩突破", "m2_1d_donchian20": "1D 唐奇安20 慢速海龟",
            "m7_4h_st14_38": "4H 宽超趋势 ST(14,3.8)", "m4_1d_st30": "1D 宽超趋势 ST(10,3.0)",
            SOL_RSI_ENGINE: "1D 低波动 RSI 回穿", SOL_H4_ENGINE: "4H 顺势 RSI 回穿",
-           SOL_H4_LOW_VOLUME_ENGINE: "4H 缩量 RSI 回穿"}
+           SOL_H4_LOW_VOLUME_ENGINE: "4H 缩量 RSI 回穿", DOGE_DON_ENGINE: "1D 唐奇安 10 突破",
+           DOGE_RSI_ENGINE: "1D 低波动 RSI 回穿", DOGE_H4_ENGINE: "4H 顺势 RSI 回穿",
+           ADA_SWEEP_ENGINE: "1D 10 日假突破反转", XRP_BB_ENGINE: "1D 布林带回归"}
 
 
 def time_label(ts):
@@ -56,7 +60,7 @@ def signal_message(signal):
     exchange = signal.get("exchange", "Binance")
     if exchange == "Binance":
         mode = {"off": "待机", "quotes": "行情", "demo": "Demo", "live": "实盘"}.get(signal.get("execution_mode"), "行情")
-        if signal["strategy"] == SOL_DAILY_ST30 and "max_notional_multiple" in signal:
+        if signal["strategy"] in (SOL_DAILY_ST30, DOGE_DON10_RSI, ADA_DAILY_SWEEP, XRP_DAILY_BB) and "max_notional_multiple" in signal:
             position = (f"\n计划逐仓　单笔风险上限 {signal['risk_percent']:g}% × {signal['leverage']} 倍"
                         f" · 名义仓位上限为钱包余额的 {signal['max_notional_multiple']:g} 倍")
         elif "risk_percent" in signal:
@@ -81,7 +85,7 @@ class NoArguments(BaseModel):
 
 
 class AssetArgs(NoArguments):
-    asset: Literal["BTC", "ETH", "SOL"]
+    asset: Literal["BTC", "ETH", "SOL", "DOGE", "ADA", "XRP"]
 
 
 class MarketArgs(AssetArgs):
@@ -89,7 +93,7 @@ class MarketArgs(AssetArgs):
 
 
 class SignalArgs(NoArguments):
-    asset: Literal["BTC", "ETH", "SOL", "all"]
+    asset: Literal["BTC", "ETH", "SOL", "DOGE", "ADA", "XRP", "all"]
 
 
 class BacktestArgs(NoArguments):
@@ -109,8 +113,8 @@ class ReviewRegistrationArgs(NoArguments):
 TOOL_SCHEMAS = {
     "market_snapshot": (MarketArgs, "读取最新已收盘 K 线指标、结构和趋势证据，结果标明交易所。现货有日线、四小时、一小时。永续有一小时、十五分钟、一分钟。"),
     "perpetual_quote": (AssetArgs, "读取当前数据源的 USDT 永续最新成交价、买卖一档、标记价、资金费率及时间。"),
-    "recent_signals": (SignalArgs, "查询 BTC、ETH、SOL 或全部最近的正式开仓信号、有效状态、开仓参考、止盈和止损。"),
-    "monitor_status": (NoArguments, "查询 BTC、ETH、SOL 永续监控是否运行、交易所与执行环境（实盘/Demo/研究）、是否已开启自动下单、当前策略与风控参数及最新收盘时间。"),
+    "recent_signals": (SignalArgs, "查询 BTC、ETH、SOL、DOGE、ADA、XRP 或全部最近的正式开仓信号、有效状态、开仓参考、止盈和止损。"),
+    "monitor_status": (NoArguments, "查询 BTC、ETH、SOL、DOGE、ADA、XRP 永续监控是否运行、交易所与执行环境（实盘/Demo/研究）、是否已开启自动下单、当前策略与风控参数及最新收盘时间。"),
     "backtest_summary": (BacktestArgs, "读取本地最近一次指定策略的永续模拟报告。查询组合时用 all，单独查询区间突破或趋势回踩时用对应策略。"),
     "list_registrations": (RegistrationListArgs, "查询加密研究台 Web 端用户注册申请列表（待审核 pending、已通过 approved、已拒绝 rejected 或全部 all）。"),
     "review_registration": (ReviewRegistrationArgs, "审批加密研究台 Web 端注册申请：approve 放行并授予登录权限（不含账户栏），reject 拒绝申请或撤销已通过用户的登录权限。"),

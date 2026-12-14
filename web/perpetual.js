@@ -15,16 +15,22 @@ const btcSqueezeStrategy = "btc_squeeze_don14";
 const btcDon20Strategy = "btc_daily_don20";
 const ethWideStStrategy = "eth_wide_st_don14";
 const solDailyStStrategy = "sol_daily_st30";
+const dogeStrategy = "doge_don10_rsi";
+const adaStrategy = "ada_daily_sweep";
+const xrpStrategy = "xrp_daily_bb";
 const macroStrategies = new Set([macroAggressiveStrategy, macroSteadyStrategy]);
-const dedicatedStrategies = new Set([btcSqueezeStrategy, btcDon20Strategy, ethWideStStrategy, solDailyStStrategy]);
+const dedicatedStrategies = new Set([btcSqueezeStrategy, btcDon20Strategy, ethWideStStrategy, solDailyStStrategy, dogeStrategy, adaStrategy, xrpStrategy]);
 const strategyPeriods = {
-  [btcSqueezeStrategy]: "4h", [btcDon20Strategy]: "1d", [ethWideStStrategy]: "4h", [solDailyStStrategy]: "4h",
+  [btcSqueezeStrategy]: "4h", [btcDon20Strategy]: "1d", [ethWideStStrategy]: "4h", [solDailyStStrategy]: "4h", [dogeStrategy]: "4h",
+  [adaStrategy]: "1d", [xrpStrategy]: "1d",
   [autoRegimeStrategy]: "4h", [dualStrategy]: "1h", [macroAggressiveStrategy]: "4h", [macroSteadyStrategy]: "4h",
   [compressionStrategy]: "30m", [btcStrategy]: "1h",
 };
 const setups = {
   [btcSqueezeStrategy]: "BTC 专属 D3 · 4H挤压 + 1D唐奇安", [btcDon20Strategy]: "BTC 专属 D6 · 1D唐奇安20",
   [ethWideStStrategy]: "ETH 专属 D3/D6 · 4H宽超趋势 + 1D唐奇安", [solDailyStStrategy]: "SOL 日线超趋势 + 日线与 4H RSI 回穿",
+  [dogeStrategy]: "DOGE 日线区间突破 + 双周期 RSI 回穿",
+  [adaStrategy]: "ADA 日线 10 日假突破反转", [xrpStrategy]: "XRP 日线布林带回归",
   [autoRegimeStrategy]: "自动切换 A", [dualStrategy]: "S10 双引擎顺势",
   [macroAggressiveStrategy]: "A1 宏观双引擎 · 激进版", [macroSteadyStrategy]: "A1 宏观双引擎 · 稳健版",
   [btcStrategy]: "BTC 多周期均线确认", [compressionStrategy]: "30 分钟波动收缩做空",
@@ -35,6 +41,8 @@ const engines = {
   m7_4h_squeeze: "4H TTM压缩突破", m2_1d_donchian20: "1D 唐奇安20", m7_4h_st14_38: "4H 宽超趋势", m4_1d_st30: "1D 宽超趋势",
   sol_1d_rsi_recovery: "日线低波动 RSI 回穿", sol_4h_rsi_recovery: "4H 顺势 RSI 回穿",
   sol_4h_low_volume_rsi: "4H 缩量 RSI 回穿",
+  doge_1d_don10: "1D 唐奇安 10 突破", doge_1d_rsi_recovery: "1D 低波动 RSI 回穿", doge_4h_rsi_recovery: "4H 顺势 RSI 回穿",
+  ada_1d_sweep: "1D 10 日假突破反转", xrp_1d_bb_reentry: "1D 布林带回归",
 };
 const statusLabels = {stopped: "已停止", online: "行情在线", connecting: "连接中", reconnecting: "重连中", error: "监控异常"};
 const outcomeLabels = {
@@ -215,6 +223,26 @@ function renderEvidence(fixedSignal) {
           item.active ? "日线收盘触发" : "等待日线收盘翻转",
         ].join(" · "));
       }
+      if (item.engine === "ada_1d_sweep" || item.engine === "xrp_1d_bb_reentry") {
+        const ada = item.engine === "ada_1d_sweep";
+        return metric(item.label, [
+          `ADX ${item.adx.toFixed(1)} / 上限 ${item.max_adx}`,
+          `${ada ? "前 10 日" : "布林带(20,1.5)"} ${price(item.lower)} ~ ${price(item.upper)}`,
+          item.active ? sides[item.side] : ada ? "等待日线刺破后反向收回" : "等待日线从轨外回穿",
+        ].join(" · "));
+      }
+      if (item.engine === "doge_1d_don10") {
+        return metric(item.label, [
+          `ADX ${item.adx.toFixed(1)} / 上限 25`, `前 10 日 ${price(item.don_low)} ~ ${price(item.don_high)}`,
+          item.active ? sides[item.side] : "等待日线首次突破",
+        ].join(" · "));
+      }
+      if (item.engine === "doge_4h_rsi_recovery") {
+        return metric(item.label, [
+          `RSI(21) ${item.rsi.toFixed(1)}`, `日线 EMA50 · ${sides[item.trend]}`,
+          item.active ? sides[item.side] : "顺势上穿 35 或下穿 65",
+        ].join(" · "));
+      }
       if (item.engine === "sol_4h_rsi_recovery") {
         return metric(item.label, [
           `RSI(14) ${item.rsi.toFixed(1)}`,
@@ -228,11 +256,13 @@ function renderEvidence(fixedSignal) {
           item.active ? `日线 EMA50 同向 · ${sides[item.side]}` : "日线 EMA50 上方等上穿 37.5，下方等下穿 62.5",
         ].join(" · "));
       }
-      if (item.engine === "sol_1d_rsi_recovery") {
+      if (item.engine === "sol_1d_rsi_recovery" || item.engine === "doge_1d_rsi_recovery") {
+        const doge = item.engine === "doge_1d_rsi_recovery";
         return metric(item.label, [
           item.quiet ? "相对波动率低于前 60 日中位数" : "未进入低波动区间",
           `RSI ${item.rsi.toFixed(1)}`,
-          item.active ? `${sides[item.side]} · 名义仓位上限 1 倍` : "上穿 45 做多，下穿 55 做空，超趋势优先",
+          item.active ? `${sides[item.side]} · 名义仓位上限 ${doge ? 0.5 : 1} 倍`
+            : `上穿 45 做多，下穿 55 做空，${doge ? "通道突破" : "超趋势"}优先`,
         ].join(" · "));
       }
       const range = item.don_low != null && item.don_high != null ? `区间 ${price(item.don_low)}~${price(item.don_high)}` : "等待日线";
@@ -341,7 +371,7 @@ function renderSignals() {
       : active.execution_mode === "demo" ? "币安 Demo 委托"
       : active.exchange === "Binance" ? "币安策略信号"
       : active.margin_budget || active.risk_percent != null ? "模拟信号" : "已通过复核";
-    const limit = active.strategy === solDailyStStrategy && active.max_notional_multiple != null
+    const limit = [solDailyStStrategy, dogeStrategy, adaStrategy, xrpStrategy].includes(active.strategy) && active.max_notional_multiple != null
       ? `名义仓位上限 ${active.max_notional_multiple} 倍` : "";
     $("#signal-status").textContent = [statusPrefix, sizingText, limit].filter(Boolean).join(" · ");
     $("#signal-title").textContent = `${active.instrument} · ${sides[active.side]} · ${setups[active.strategy]}${engineLabel}`;
@@ -425,10 +455,14 @@ function syncInstrumentControls() {
   $(`#strategy-select [value="${btcDon20Strategy}"]`).disabled = inst !== "BTC-USDT-SWAP";
   $(`#strategy-select [value="${ethWideStStrategy}"]`).disabled = inst !== "ETH-USDT-SWAP";
   $(`#strategy-select [value="${solDailyStStrategy}"]`).disabled = inst !== "SOL-USDT-SWAP";
-  $(`#strategy-select [value="${autoRegimeStrategy}"]`).disabled = false;
-  $(`#strategy-select [value="${dualStrategy}"]`).disabled = false;
-  $(`#strategy-select [value="${macroAggressiveStrategy}"]`).disabled = false;
-  $(`#strategy-select [value="${macroSteadyStrategy}"]`).disabled = false;
+  const dedicatedOnly = ["DOGE-USDT-SWAP", "ADA-USDT-SWAP", "XRP-USDT-SWAP"].includes(inst);
+  $(`#strategy-select [value="${dogeStrategy}"]`).disabled = inst !== "DOGE-USDT-SWAP";
+  $(`#strategy-select [value="${adaStrategy}"]`).disabled = inst !== "ADA-USDT-SWAP";
+  $(`#strategy-select [value="${xrpStrategy}"]`).disabled = inst !== "XRP-USDT-SWAP";
+  $(`#strategy-select [value="${autoRegimeStrategy}"]`).disabled = dedicatedOnly;
+  $(`#strategy-select [value="${dualStrategy}"]`).disabled = dedicatedOnly;
+  $(`#strategy-select [value="${macroAggressiveStrategy}"]`).disabled = dedicatedOnly;
+  $(`#strategy-select [value="${macroSteadyStrategy}"]`).disabled = dedicatedOnly;
   $(`#strategy-select [value="${compressionStrategy}"]`).disabled = inst !== "ETH-USDT-SWAP";
   $(`#strategy-select [value="${btcStrategy}"]`).disabled = inst !== "BTC-USDT-SWAP";
   $('[data-period="4h"]').hidden = false;

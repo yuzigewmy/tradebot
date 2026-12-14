@@ -74,6 +74,9 @@ def test_account_data_requires_local_same_origin_and_cannot_be_cached():
         "BTC-USDT-SWAP": {"risk_percent": 9, "margin_percent": None, "leverage": 15},
         "ETH-USDT-SWAP": {"risk_percent": 9, "margin_percent": None, "leverage": 15},
         "SOL-USDT-SWAP": {"risk_percent": 9, "margin_percent": None, "leverage": 10},
+        "DOGE-USDT-SWAP": {"risk_percent": 4.5, "margin_percent": None, "leverage": 5},
+        "ADA-USDT-SWAP": {"risk_percent": 2.25, "margin_percent": None, "leverage": 5},
+        "XRP-USDT-SWAP": {"risk_percent": 2.25, "margin_percent": None, "leverage": 5},
     }}
     assert response.headers["cache-control"] == "no-store"
 

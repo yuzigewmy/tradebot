@@ -84,7 +84,7 @@
       regUsername.focus();
     } else {
       authTitle.textContent = "身份验证";
-      authSubtitle.textContent = "请输入账号凭证，进入现货研究与永续三币监控控制台。";
+      authSubtitle.textContent = "请输入账号凭证，进入现货研究与永续合约监控控制台。";
       if (!countdownTimer) clearError();
       usernameInput.focus();
     }
