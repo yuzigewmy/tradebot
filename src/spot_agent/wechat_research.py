@@ -14,10 +14,10 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .agent import AgentError, astream_response, model_configured, responses_config
 from .contracts import AnalyzeInput, TIMEFRAMES
-from .perpetual_dedicated import (ADA_DAILY_SWEEP, ADA_SWEEP_ENGINE, DEDICATED_PROFILES,
+from .perpetual_dedicated import (ADA_DAILY_SWEEP, ADA_H4_ENGINE, ADA_SWEEP_ENGINE, DEDICATED_PROFILES,
                                   DOGE_DON10_RSI, DOGE_DON_ENGINE, DOGE_H4_ENGINE,
                                   DOGE_RSI_ENGINE, SOL_DAILY_ST30, SOL_H4_ENGINE, SOL_H4_LOW_VOLUME_ENGINE,
-                                  SOL_RSI_ENGINE, XRP_BB_ENGINE, XRP_DAILY_BB)
+                                  SOL_RSI_ENGINE, XRP_BB_ENGINE, XRP_DAILY_BB, XRP_H4_ENGINE)
 from .perpetual_dual import DUAL_LEVERAGE, DUAL_MARGIN_PERCENT, DUAL_MAX_STOP_PCT
 from .perpetual_macro import MACRO_PROFILES
 from .perpetual_market import MarketError, closed_windows, now_ms
@@ -45,7 +45,9 @@ ENGINES = {"s4_pullback": "S4 顺势回踩", "s3_keltner": "S3 通道突破",
            "m7_4h_st14_38": "4H 宽超趋势 ST(14,3.8)", "m4_1d_st30": "1D 宽超趋势 ST(10,3.0)",
            SOL_RSI_ENGINE: "1D 低波动 RSI 回穿", SOL_H4_ENGINE: "4H 顺势 RSI 回穿",
            SOL_H4_LOW_VOLUME_ENGINE: "4H 缩量 RSI 回穿", DOGE_DON_ENGINE: "1D 唐奇安 10 突破",
-           DOGE_RSI_ENGINE: "1D 低波动 RSI 回穿", DOGE_H4_ENGINE: "4H 顺势 RSI 回穿",
+           DOGE_RSI_ENGINE: "1D 低波动 RSI 回穿", "doge_4h_rsi_recovery": "4H 顺势 RSI 回穿",
+           DOGE_H4_ENGINE: "4H 低波动 RSI 动量", ADA_H4_ENGINE: "4H 强趋势 RSI 回穿",
+           XRP_H4_ENGINE: "4H 低波动 RSI 回穿",
            ADA_SWEEP_ENGINE: "1D 10 日假突破反转", XRP_BB_ENGINE: "1D 布林带回归"}
 
 

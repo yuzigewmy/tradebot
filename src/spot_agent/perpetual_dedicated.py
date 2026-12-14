@@ -30,16 +30,20 @@ SOL_H4_LOW_VOLUME_LONG, SOL_H4_LOW_VOLUME_SHORT = 37.5, 62.5
 DOGE_DON10_RSI = "doge_don10_rsi"
 DOGE_DON_ENGINE = "doge_1d_don10"
 DOGE_RSI_ENGINE = "doge_1d_rsi_recovery"
-DOGE_H4_ENGINE = "doge_4h_rsi_recovery"
+DOGE_H4_ENGINE = "doge_4h_rsi_momentum"
 DOGE_CHANNEL, DOGE_MAX_ADX = 10, 25
-DOGE_QUIET_DAYS = 60
+RSI_QUIET_DAYS = 60
 DOGE_RSI_LONG, DOGE_RSI_SHORT = 45, 55
-DOGE_H4_PERIOD, DOGE_H4_LONG, DOGE_H4_SHORT = 21, 35, 65
+DOGE_H4_LONG, DOGE_H4_SHORT = 55, 45
 ADA_DAILY_SWEEP = "ada_daily_sweep"
 ADA_SWEEP_ENGINE = "ada_1d_sweep"
 ADA_CHANNEL, ADA_MAX_ADX = 10, 30
+ADA_H4_ENGINE = "ada_4h_rsi_recovery"
+ADA_H4_LONG, ADA_H4_SHORT, ADA_H4_MIN_ADX = 35, 65, 25
 XRP_DAILY_BB = "xrp_daily_bb"
 XRP_BB_ENGINE = "xrp_1d_bb_reentry"
+XRP_H4_ENGINE = "xrp_4h_rsi_recovery"
+XRP_H4_LONG, XRP_H4_SHORT = 45, 55
 XRP_BB_PERIOD, XRP_BB_DEVIATIONS, XRP_MAX_ADX = 20, 1.5, 25
 
 DEDICATED_VERSION = "perpetual-dedicated/v1"
@@ -70,7 +74,7 @@ SOL_H4_COOLDOWN_MINUTES = 12 * 60
 
 DOGE_DON_BRACKETS = Brackets(1.5, 10.0, 21 * 24 * 60, 3.0)
 DOGE_RSI_BRACKETS = Brackets(1.0, 12.0, 35 * 24 * 60, 2.8)
-DOGE_H4_BRACKETS = Brackets(2.0, 10.0, 10 * 24 * 60, 3.0)
+DOGE_H4_BRACKETS = Brackets(1.5, 8.0, 5 * 24 * 60, 2.5)
 DOGE_BREAKEVEN_R = 1.5
 DOGE_DAILY_COOLDOWN, DOGE_H4_COOLDOWN = 24 * 60, 12 * 60
 
@@ -78,6 +82,8 @@ ADA_SWEEP_BRACKETS = Brackets(0.75, 12.0, 35 * 24 * 60, 2.8)
 XRP_BB_BRACKETS = Brackets(1.0, 12.0, 35 * 24 * 60, 2.0)
 REVERSAL_BREAKEVEN_R = 1.5
 REVERSAL_COOLDOWN = 24 * 60
+REVERSAL_H4_BRACKETS = Brackets(1.5, 10.0, 10 * 24 * 60, 3.5)
+REVERSAL_H4_COOLDOWN = 12 * 60
 
 
 @dataclass(frozen=True)
@@ -118,23 +124,25 @@ DEDICATED_PROFILES = {
         Decimal("10"), Decimal("9"), Decimal("1"), 0.085,
     ),
     DOGE_DON10_RSI: DedicatedProfile(
-        DOGE_DON10_RSI, "DOGE-USDT-SWAP", "DOGE 日线区间突破 + 双周期 RSI 回穿",
+        DOGE_DON10_RSI, "DOGE-USDT-SWAP", "DOGE 日线区间突破与 RSI 回穿 + 4H 动量",
         "日线 ADX(14) 不超过 25 时优先做 10 日唐奇安突破，其次是低波动日线 RSI(14) 回穿 45/55。"
-        "4H RSI(21) 上穿 35 或下穿 65 时只做日线 EMA50 同向信号。"
-        "单笔风险上限 4.5%，5 倍逐仓，名义仓位上限为钱包余额的 0.5 倍，止损上限 8.5%。",
-        Decimal("5"), Decimal("4.5"), Decimal("0.5"), 0.085,
+        "日线低波动时，4H RSI(14) 上穿 55 做多、下穿 45 做空。"
+        "单笔风险上限 3%，15 倍逐仓，名义仓位上限为钱包余额的 1 倍，止损上限 5%。",
+        Decimal("15"), Decimal("3"), Decimal("1"), 0.050,
     ),
     ADA_DAILY_SWEEP: DedicatedProfile(
-        ADA_DAILY_SWEEP, "ADA-USDT-SWAP", "ADA 日线 10 日假突破反转",
+        ADA_DAILY_SWEEP, "ADA-USDT-SWAP", "ADA 日线 10 日假突破反转 + 4H RSI 回穿",
         "日线 ADX(14) 不超过 30，跌破前 10 日低点后收回并收阳做多，突破前 10 日高点后回落并收阴做空。"
-        "单笔风险上限 2.25%，5 倍逐仓，名义仓位上限为钱包余额的 0.25 倍，止损上限 8.5%。",
-        Decimal("5"), Decimal("2.25"), Decimal("0.25"), 0.085,
+        "日线 ADX(14) 大于 25 时，4H RSI(14) 上穿 35 做多、下穿 65 做空。"
+        "单笔风险上限 3%，15 倍逐仓，名义仓位上限为钱包余额的 1 倍，止损上限 5%。",
+        Decimal("15"), Decimal("3"), Decimal("1"), 0.050,
     ),
     XRP_DAILY_BB: DedicatedProfile(
-        XRP_DAILY_BB, "XRP-USDT-SWAP", "XRP 日线布林带回归",
+        XRP_DAILY_BB, "XRP-USDT-SWAP", "XRP 日线布林带回归 + 4H RSI 回穿",
         "日线 ADX(14) 不超过 25，收盘价从布林带(20,1.5) 下轨下方回穿下轨做多，从上轨上方回穿上轨做空。"
-        "单笔风险上限 2.25%，5 倍逐仓，名义仓位上限为钱包余额的 0.25 倍，止损上限 8.5%。",
-        Decimal("5"), Decimal("2.25"), Decimal("0.25"), 0.085,
+        "日线低波动时，4H RSI(14) 上穿 45 做多、下穿 55 做空。"
+        "单笔风险上限 3%，15 倍逐仓，名义仓位上限为钱包余额的 1 倍，止损上限 5%。",
+        Decimal("15"), Decimal("3"), Decimal("1"), 0.050,
     ),
 }
 DEDICATED_STRATEGIES = tuple(DEDICATED_PROFILES)
@@ -160,13 +168,17 @@ def _policy_id(profile):
                                            SOL_H4_LOW_VOLUME_SHORT, "below_prior_20_bar_mean"]
     if profile.strategy == DOGE_DON10_RSI:
         terms[DOGE_DON_ENGINE] = [DOGE_CHANNEL, DOGE_MAX_ADX, asdict(DOGE_DON_BRACKETS)]
-        terms[DOGE_RSI_ENGINE] = [DOGE_QUIET_DAYS, DOGE_RSI_LONG, DOGE_RSI_SHORT, asdict(DOGE_RSI_BRACKETS)]
-        terms[DOGE_H4_ENGINE] = [DOGE_H4_PERIOD, DOGE_H4_LONG, DOGE_H4_SHORT, "1d_ema50", asdict(DOGE_H4_BRACKETS)]
+        terms[DOGE_RSI_ENGINE] = [RSI_QUIET_DAYS, DOGE_RSI_LONG, DOGE_RSI_SHORT, asdict(DOGE_RSI_BRACKETS)]
+        terms[DOGE_H4_ENGINE] = [14, DOGE_H4_LONG, DOGE_H4_SHORT, RSI_QUIET_DAYS, asdict(DOGE_H4_BRACKETS)]
         terms["doge_exits"] = [DOGE_BREAKEVEN_R, DOGE_DAILY_COOLDOWN, DOGE_H4_COOLDOWN]
+    if profile.strategy in (ADA_DAILY_SWEEP, XRP_DAILY_BB):
+        terms["reversal_h4"] = [14, asdict(REVERSAL_H4_BRACKETS), REVERSAL_H4_COOLDOWN]
     if profile.strategy == ADA_DAILY_SWEEP:
+        terms[ADA_H4_ENGINE] = [ADA_H4_LONG, ADA_H4_SHORT, ADA_H4_MIN_ADX]
         terms[ADA_SWEEP_ENGINE] = [ADA_CHANNEL, ADA_MAX_ADX, asdict(ADA_SWEEP_BRACKETS),
                                    REVERSAL_BREAKEVEN_R, REVERSAL_COOLDOWN]
     if profile.strategy == XRP_DAILY_BB:
+        terms[XRP_H4_ENGINE] = [XRP_H4_LONG, XRP_H4_SHORT, RSI_QUIET_DAYS]
         terms[XRP_BB_ENGINE] = [XRP_BB_PERIOD, XRP_BB_DEVIATIONS, XRP_MAX_ADX, asdict(XRP_BB_BRACKETS),
                                REVERSAL_BREAKEVEN_R, REVERSAL_COOLDOWN]
     return hashlib.sha256(json.dumps(terms, sort_keys=True).encode()).hexdigest()[:12]
@@ -224,6 +236,11 @@ def _rsi_recovery(rsi, lower, upper):
     return "mixed"
 
 
+def _quiet_day(d1):
+    relative_atr = d1["atr"] / d1["close"]
+    return bool(relative_atr[-1] < np.median(relative_atr[-RSI_QUIET_DAYS - 1:-1]))
+
+
 def _doge_setup(d1, h4):
     daily_at, h4_at = int(d1["times"][-1]), int(h4["times"][-1])
     daily_ready = daily_at == h4_at and d1["atr"][-1] > 0
@@ -237,21 +254,23 @@ def _doge_setup(d1, h4):
         breakout = "short"
     adx = float(d1["adx"][-1])
     use_don = daily_ready and adx <= DOGE_MAX_ADX and breakout != "mixed"
-    relative_atr = d1["atr"] / d1["close"]
-    quiet = relative_atr[-1] < np.median(relative_atr[-DOGE_QUIET_DAYS - 1:-1])
+    quiet = _quiet_day(d1)
     daily_side = _rsi_recovery(d1["rsi"], DOGE_RSI_LONG, DOGE_RSI_SHORT)
     use_rsi = daily_ready and not use_don and quiet and daily_side != "mixed"
-    rsi = talib.RSI(h4["close"], DOGE_H4_PERIOD)
-    h4_side = _rsi_recovery(rsi, DOGE_H4_LONG, DOGE_H4_SHORT)
-    trend = "long" if close > d1["slow"][-1] else "short" if close < d1["slow"][-1] else "mixed"
+    rsi = h4["rsi"]
+    h4_side = "mixed"
+    if rsi[-2] < DOGE_H4_LONG <= rsi[-1]:
+        h4_side = "long"
+    elif rsi[-2] > DOGE_H4_SHORT >= rsi[-1]:
+        h4_side = "short"
     use_daily = use_don or use_rsi
-    use_h4 = not use_daily and h4["atr"][-1] > 0 and h4_side != "mixed" and h4_side == trend
+    use_h4 = not use_daily and quiet and h4["atr"][-1] > 0 and h4_side != "mixed"
     if use_don:
         engine, side, brackets = DOGE_DON_ENGINE, breakout, DOGE_DON_BRACKETS
     elif use_rsi:
         engine, side, brackets = DOGE_RSI_ENGINE, daily_side, DOGE_RSI_BRACKETS
     else:
-        engine, side, brackets = DOGE_H4_ENGINE if use_h4 else None, trend, DOGE_H4_BRACKETS
+        engine, side, brackets = DOGE_H4_ENGINE if use_h4 else None, h4_side, DOGE_H4_BRACKETS
     frame = d1 if use_daily else h4
     anchor = frame["low"][-1] if side == "long" else frame["high"][-1]
     return {
@@ -268,8 +287,8 @@ def _doge_setup(d1, h4):
              "active": bool(use_don)},
             {"engine": DOGE_RSI_ENGINE, "label": "1D 低波动 RSI 回穿", "timeframe": "1d", "side": daily_side,
              "closed_at": daily_at, "quiet": bool(quiet), "rsi": float(d1["rsi"][-1]), "active": bool(use_rsi)},
-            {"engine": DOGE_H4_ENGINE, "label": "4H 顺势 RSI 回穿", "timeframe": "4h", "side": h4_side,
-             "closed_at": h4_at, "trend": trend, "rsi": float(rsi[-1]), "active": bool(use_h4)},
+            {"engine": DOGE_H4_ENGINE, "label": "4H 低波动 RSI 动量", "timeframe": "4h", "side": h4_side,
+             "closed_at": h4_at, "quiet": quiet, "rsi": float(rsi[-1]), "active": bool(use_h4)},
         ],
     }
 
@@ -282,6 +301,9 @@ def _daily_reversal_setup(d1, h4, strategy):
     if strategy == ADA_DAILY_SWEEP:
         engine, label, max_adx = ADA_SWEEP_ENGINE, "1D 10 日假突破反转", ADA_MAX_ADX
         brackets = ADA_SWEEP_BRACKETS
+        h4_engine, h4_label = ADA_H4_ENGINE, "4H 强趋势 RSI 回穿"
+        h4_side = _rsi_recovery(h4["rsi"], ADA_H4_LONG, ADA_H4_SHORT)
+        h4_ready = adx > ADA_H4_MIN_ADX
         upper, lower = max(high[-ADA_CHANNEL - 1:-1]), min(low[-ADA_CHANNEL - 1:-1])
         if low[-1] < lower < close[-1] and close[-1] > d1["opening"][-1]:
             side = "long"
@@ -290,25 +312,38 @@ def _daily_reversal_setup(d1, h4, strategy):
     else:
         engine, label, max_adx = XRP_BB_ENGINE, "1D 布林带回归", XRP_MAX_ADX
         brackets = XRP_BB_BRACKETS
+        h4_engine, h4_label = XRP_H4_ENGINE, "4H 低波动 RSI 回穿"
+        h4_side = _rsi_recovery(h4["rsi"], XRP_H4_LONG, XRP_H4_SHORT)
+        h4_ready = _quiet_day(d1)
         up, _, down = talib.BBANDS(close, XRP_BB_PERIOD, XRP_BB_DEVIATIONS, XRP_BB_DEVIATIONS)
         upper, lower = up[-1], down[-1]
         if close[-2] < down[-2] and lower <= close[-1] <= upper:
             side = "long"
         elif close[-2] > up[-2] and lower <= close[-1] <= upper:
             side = "short"
-    active = daily_at == int(h4["times"][-1]) and atr > 0 and adx <= max_adx and side != "mixed"
-    anchor = low[-1] if side == "long" else high[-1]
+    h4_at = int(h4["times"][-1])
+    use_daily = daily_at == h4_at and atr > 0 and adx <= max_adx and side != "mixed"
+    use_h4 = not use_daily and h4_ready and h4["atr"][-1] > 0 and h4_side != "mixed"
+    engines = [
+        {"engine": engine, "label": label, "timeframe": "1d", "side": side, "closed_at": daily_at,
+         "adx": adx, "max_adx": max_adx, "lower": float(lower), "upper": float(upper), "active": use_daily},
+        {"engine": h4_engine, "label": h4_label, "timeframe": "4h", "side": h4_side, "closed_at": h4_at,
+         "rsi": float(h4["rsi"][-1]), "ready": h4_ready, "active": bool(use_h4)},
+    ]
+    if use_h4:
+        engine, side, brackets = h4_engine, h4_side, REVERSAL_H4_BRACKETS
+    frame = h4 if use_h4 else d1
+    anchor = frame["low"][-1] if side == "long" else frame["high"][-1]
+    active = use_daily or use_h4
     return {
         "strategy": strategy if active else None, "engine": engine if active else None, "side": side,
-        "timeframe": "1d", "closed_at": daily_at, "close": float(close[-1]), "atr": atr,
-        "stop_anchor": _stop_anchor(anchor, float(close[-1]), side),
+        "timeframe": "4h" if use_h4 else "1d", "closed_at": h4_at if use_h4 else daily_at,
+        "close": float(frame["close"][-1]), "atr": float(frame["atr"][-1]),
+        "stop_anchor": _stop_anchor(anchor, float(frame["close"][-1]), side),
         "breakeven_r": REVERSAL_BREAKEVEN_R, "trailing_atr": brackets.trailing_atr,
         "target_r": brackets.target_r, "stop_atr": brackets.stop_atr, "hold_minutes": brackets.hold,
-        "cooldown_minutes": REVERSAL_COOLDOWN,
-        "engines": [
-            {"engine": engine, "label": label, "timeframe": "1d", "side": side, "closed_at": daily_at,
-             "adx": adx, "max_adx": max_adx, "lower": float(lower), "upper": float(upper), "active": active},
-        ],
+        "cooldown_minutes": REVERSAL_H4_COOLDOWN if use_h4 else REVERSAL_COOLDOWN,
+        "engines": engines,
     }
 
 

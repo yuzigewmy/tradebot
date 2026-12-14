@@ -22,15 +22,15 @@ const macroStrategies = new Set([macroAggressiveStrategy, macroSteadyStrategy]);
 const dedicatedStrategies = new Set([btcSqueezeStrategy, btcDon20Strategy, ethWideStStrategy, solDailyStStrategy, dogeStrategy, adaStrategy, xrpStrategy]);
 const strategyPeriods = {
   [btcSqueezeStrategy]: "4h", [btcDon20Strategy]: "1d", [ethWideStStrategy]: "4h", [solDailyStStrategy]: "4h", [dogeStrategy]: "4h",
-  [adaStrategy]: "1d", [xrpStrategy]: "1d",
+  [adaStrategy]: "4h", [xrpStrategy]: "4h",
   [autoRegimeStrategy]: "4h", [dualStrategy]: "1h", [macroAggressiveStrategy]: "4h", [macroSteadyStrategy]: "4h",
   [compressionStrategy]: "30m", [btcStrategy]: "1h",
 };
 const setups = {
   [btcSqueezeStrategy]: "BTC 专属 D3 · 4H挤压 + 1D唐奇安", [btcDon20Strategy]: "BTC 专属 D6 · 1D唐奇安20",
   [ethWideStStrategy]: "ETH 专属 D3/D6 · 4H宽超趋势 + 1D唐奇安", [solDailyStStrategy]: "SOL 日线超趋势 + 日线与 4H RSI 回穿",
-  [dogeStrategy]: "DOGE 日线区间突破 + 双周期 RSI 回穿",
-  [adaStrategy]: "ADA 日线 10 日假突破反转", [xrpStrategy]: "XRP 日线布林带回归",
+  [dogeStrategy]: "DOGE 日线区间突破与 RSI 回穿 + 4H 动量",
+  [adaStrategy]: "ADA 日线 10 日假突破反转 + 4H RSI 回穿", [xrpStrategy]: "XRP 日线布林带回归 + 4H RSI 回穿",
   [autoRegimeStrategy]: "自动切换 A", [dualStrategy]: "S10 双引擎顺势",
   [macroAggressiveStrategy]: "A1 宏观双引擎 · 激进版", [macroSteadyStrategy]: "A1 宏观双引擎 · 稳健版",
   [btcStrategy]: "BTC 多周期均线确认", [compressionStrategy]: "30 分钟波动收缩做空",
@@ -42,6 +42,7 @@ const engines = {
   sol_1d_rsi_recovery: "日线低波动 RSI 回穿", sol_4h_rsi_recovery: "4H 顺势 RSI 回穿",
   sol_4h_low_volume_rsi: "4H 缩量 RSI 回穿",
   doge_1d_don10: "1D 唐奇安 10 突破", doge_1d_rsi_recovery: "1D 低波动 RSI 回穿", doge_4h_rsi_recovery: "4H 顺势 RSI 回穿",
+  doge_4h_rsi_momentum: "4H 低波动 RSI 动量", ada_4h_rsi_recovery: "4H 强趋势 RSI 回穿", xrp_4h_rsi_recovery: "4H 低波动 RSI 回穿",
   ada_1d_sweep: "1D 10 日假突破反转", xrp_1d_bb_reentry: "1D 布林带回归",
 };
 const statusLabels = {stopped: "已停止", online: "行情在线", connecting: "连接中", reconnecting: "重连中", error: "监控异常"};
@@ -237,10 +238,17 @@ function renderEvidence(fixedSignal) {
           item.active ? sides[item.side] : "等待日线首次突破",
         ].join(" · "));
       }
-      if (item.engine === "doge_4h_rsi_recovery") {
+      if (item.engine === "doge_4h_rsi_momentum" || item.engine === "xrp_4h_rsi_recovery") {
+        const doge = item.engine === "doge_4h_rsi_momentum";
         return metric(item.label, [
-          `RSI(21) ${item.rsi.toFixed(1)}`, `日线 EMA50 · ${sides[item.trend]}`,
-          item.active ? sides[item.side] : "顺势上穿 35 或下穿 65",
+          `RSI(14) ${item.rsi.toFixed(1)}`, (doge ? item.quiet : item.ready) ? "日线低波动" : "等待日线低波动",
+          item.active ? sides[item.side] : doge ? "上穿 55 做多，下穿 45 做空" : "上穿 45 做多，下穿 55 做空",
+        ].join(" · "));
+      }
+      if (item.engine === "ada_4h_rsi_recovery") {
+        return metric(item.label, [
+          `RSI(14) ${item.rsi.toFixed(1)}`, item.ready ? "日线 ADX > 25" : "等待日线 ADX > 25",
+          item.active ? sides[item.side] : "上穿 35 做多，下穿 65 做空",
         ].join(" · "));
       }
       if (item.engine === "sol_4h_rsi_recovery") {
@@ -261,7 +269,7 @@ function renderEvidence(fixedSignal) {
         return metric(item.label, [
           item.quiet ? "相对波动率低于前 60 日中位数" : "未进入低波动区间",
           `RSI ${item.rsi.toFixed(1)}`,
-          item.active ? `${sides[item.side]} · 名义仓位上限 ${doge ? 0.5 : 1} 倍`
+          item.active ? `${sides[item.side]} · 名义仓位上限 1 倍`
             : `上穿 45 做多，下穿 55 做空，${doge ? "通道突破" : "超趋势"}优先`,
         ].join(" · "));
       }
