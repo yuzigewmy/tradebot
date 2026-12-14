@@ -118,6 +118,7 @@
 
 .contract-switch {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 2px;

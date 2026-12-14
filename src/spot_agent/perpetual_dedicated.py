@@ -1,4 +1,4 @@
-"""Dedicated Per-Coin Strategies (D3 & D6): tailored independently to BTC, ETH, and SOL volatility regimes."""
+"""Dedicated per-coin strategies evaluated on closed candles."""
 
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -27,6 +27,14 @@ SOL_H4_LONG, SOL_H4_SHORT = 30, 70
 SOL_H4_LOW_VOLUME_ENGINE = "sol_4h_low_volume_rsi"
 SOL_H4_LOW_VOLUME_PERIOD = 21
 SOL_H4_LOW_VOLUME_LONG, SOL_H4_LOW_VOLUME_SHORT = 37.5, 62.5
+DOGE_DON10_RSI = "doge_don10_rsi"
+DOGE_DON_ENGINE = "doge_1d_don10"
+DOGE_RSI_ENGINE = "doge_1d_rsi_recovery"
+DOGE_H4_ENGINE = "doge_4h_rsi_recovery"
+DOGE_CHANNEL, DOGE_MAX_ADX = 10, 25
+DOGE_QUIET_DAYS = 60
+DOGE_RSI_LONG, DOGE_RSI_SHORT = 45, 55
+DOGE_H4_PERIOD, DOGE_H4_LONG, DOGE_H4_SHORT = 21, 35, 65
 
 DEDICATED_VERSION = "perpetual-dedicated/v1"
 
@@ -53,6 +61,12 @@ SOL_RSI_BREAKEVEN_R = 1.0
 SOL_H4_BRACKETS = Brackets(1.5, 8.0, 5 * 24 * 60, 2.5)
 SOL_H4_BREAKEVEN_R = 1.5
 SOL_H4_COOLDOWN_MINUTES = 12 * 60
+
+DOGE_DON_BRACKETS = Brackets(1.5, 10.0, 21 * 24 * 60, 3.0)
+DOGE_RSI_BRACKETS = Brackets(1.0, 12.0, 35 * 24 * 60, 2.8)
+DOGE_H4_BRACKETS = Brackets(2.0, 10.0, 10 * 24 * 60, 3.0)
+DOGE_BREAKEVEN_R = 1.5
+DOGE_DAILY_COOLDOWN, DOGE_H4_COOLDOWN = 24 * 60, 12 * 60
 
 
 @dataclass(frozen=True)
@@ -92,6 +106,13 @@ DEDICATED_PROFILES = {
         "单笔风险上限 9%，10 倍逐仓，名义仓位上限为钱包余额的 1 倍，止损上限 8.5%。",
         Decimal("10"), Decimal("9"), Decimal("1"), 0.085,
     ),
+    DOGE_DON10_RSI: DedicatedProfile(
+        DOGE_DON10_RSI, "DOGE-USDT-SWAP", "DOGE 日线区间突破 + 双周期 RSI 回穿",
+        "日线 ADX(14) 不超过 25 时优先做 10 日唐奇安突破，其次是低波动日线 RSI(14) 回穿 45/55。"
+        "4H RSI(21) 上穿 35 或下穿 65 时只做日线 EMA50 同向信号。"
+        "单笔风险上限 4.5%，5 倍逐仓，名义仓位上限为钱包余额的 0.5 倍，止损上限 8.5%。",
+        Decimal("5"), Decimal("4.5"), Decimal("0.5"), 0.085,
+    ),
 }
 DEDICATED_STRATEGIES = tuple(DEDICATED_PROFILES)
 
@@ -114,6 +135,11 @@ def _policy_id(profile):
                                 SOL_H4_BREAKEVEN_R, SOL_H4_COOLDOWN_MINUTES]
         terms[SOL_H4_LOW_VOLUME_ENGINE] = [SOL_H4_LOW_VOLUME_PERIOD, SOL_H4_LOW_VOLUME_LONG,
                                            SOL_H4_LOW_VOLUME_SHORT, "below_prior_20_bar_mean"]
+    if profile.strategy == DOGE_DON10_RSI:
+        terms[DOGE_DON_ENGINE] = [DOGE_CHANNEL, DOGE_MAX_ADX, asdict(DOGE_DON_BRACKETS)]
+        terms[DOGE_RSI_ENGINE] = [DOGE_QUIET_DAYS, DOGE_RSI_LONG, DOGE_RSI_SHORT, asdict(DOGE_RSI_BRACKETS)]
+        terms[DOGE_H4_ENGINE] = [DOGE_H4_PERIOD, DOGE_H4_LONG, DOGE_H4_SHORT, "1d_ema50", asdict(DOGE_H4_BRACKETS)]
+        terms["doge_exits"] = [DOGE_BREAKEVEN_R, DOGE_DAILY_COOLDOWN, DOGE_H4_COOLDOWN]
     return hashlib.sha256(json.dumps(terms, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -169,10 +195,62 @@ def _rsi_recovery(rsi, lower, upper):
     return "mixed"
 
 
+def _doge_setup(d1, h4):
+    daily_at, h4_at = int(d1["times"][-1]), int(h4["times"][-1])
+    daily_ready = daily_at == h4_at and d1["atr"][-1] > 0
+    close, prev = d1["close"][-1], d1["close"][-2]
+    high, low = d1["high"], d1["low"]
+    upper, lower = max(high[-DOGE_CHANNEL - 1:-1]), min(low[-DOGE_CHANNEL - 1:-1])
+    breakout = "mixed"
+    if close > upper and prev <= max(high[-DOGE_CHANNEL - 2:-2]):
+        breakout = "long"
+    elif close < lower and prev >= min(low[-DOGE_CHANNEL - 2:-2]):
+        breakout = "short"
+    adx = float(d1["adx"][-1])
+    use_don = daily_ready and adx <= DOGE_MAX_ADX and breakout != "mixed"
+    relative_atr = d1["atr"] / d1["close"]
+    quiet = relative_atr[-1] < np.median(relative_atr[-DOGE_QUIET_DAYS - 1:-1])
+    daily_side = _rsi_recovery(d1["rsi"], DOGE_RSI_LONG, DOGE_RSI_SHORT)
+    use_rsi = daily_ready and not use_don and quiet and daily_side != "mixed"
+    rsi = talib.RSI(h4["close"], DOGE_H4_PERIOD)
+    h4_side = _rsi_recovery(rsi, DOGE_H4_LONG, DOGE_H4_SHORT)
+    trend = "long" if close > d1["slow"][-1] else "short" if close < d1["slow"][-1] else "mixed"
+    use_daily = use_don or use_rsi
+    use_h4 = not use_daily and h4["atr"][-1] > 0 and h4_side != "mixed" and h4_side == trend
+    if use_don:
+        engine, side, brackets = DOGE_DON_ENGINE, breakout, DOGE_DON_BRACKETS
+    elif use_rsi:
+        engine, side, brackets = DOGE_RSI_ENGINE, daily_side, DOGE_RSI_BRACKETS
+    else:
+        engine, side, brackets = DOGE_H4_ENGINE if use_h4 else None, trend, DOGE_H4_BRACKETS
+    frame = d1 if use_daily else h4
+    anchor = frame["low"][-1] if side == "long" else frame["high"][-1]
+    return {
+        "strategy": DOGE_DON10_RSI if engine else None, "engine": engine, "side": side,
+        "timeframe": "1d" if use_daily else "4h", "closed_at": daily_at if use_daily else h4_at,
+        "close": float(frame["close"][-1]), "atr": float(frame["atr"][-1]),
+        "stop_anchor": _stop_anchor(anchor, float(frame["close"][-1]), side),
+        "breakeven_r": DOGE_BREAKEVEN_R, "trailing_atr": brackets.trailing_atr,
+        "target_r": brackets.target_r, "stop_atr": brackets.stop_atr, "hold_minutes": brackets.hold,
+        "cooldown_minutes": DOGE_DAILY_COOLDOWN if use_daily else DOGE_H4_COOLDOWN,
+        "engines": [
+            {"engine": DOGE_DON_ENGINE, "label": "1D 唐奇安 10 突破", "timeframe": "1d", "side": breakout,
+             "closed_at": daily_at, "adx": adx, "don_low": float(lower), "don_high": float(upper),
+             "active": bool(use_don)},
+            {"engine": DOGE_RSI_ENGINE, "label": "1D 低波动 RSI 回穿", "timeframe": "1d", "side": daily_side,
+             "closed_at": daily_at, "quiet": bool(quiet), "rsi": float(d1["rsi"][-1]), "active": bool(use_rsi)},
+            {"engine": DOGE_H4_ENGINE, "label": "4H 顺势 RSI 回穿", "timeframe": "4h", "side": h4_side,
+             "closed_at": h4_at, "trend": trend, "rsi": float(rsi[-1]), "active": bool(use_h4)},
+        ],
+    }
+
+
 def dedicated_setup(windows, strategy):
-    """Evaluate one of the 4 dedicated per-coin strategies on closed 4H/1D windows."""
+    """Evaluate a dedicated strategy on closed 4H/1D windows."""
     h4 = _frame(windows["4h"], "4h")
     d1 = _frame(windows["1d"], "1d")
+    if strategy == DOGE_DON10_RSI:
+        return _doge_setup(d1, h4)
     h4_closed = int(h4["times"][-1])
     h4_atr = float(h4["atr"][-1])
     h4_atr_ok = np.isfinite(h4_atr) and h4_atr > 0

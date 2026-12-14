@@ -4,7 +4,7 @@ from spot_agent.binance_market import BinanceRules
 from spot_agent.binance_monitor import ALLOWED_STRATEGIES, STRATEGIES
 from spot_agent.contracts import TIMEFRAMES
 from spot_agent.perpetual_dedicated import (
-    BTC_DAILY_DON20, BTC_SQUEEZE_DON14, DEDICATED_PROFILES, ETH_WIDE_ST_DON14, SOL_DAILY_ST30,
+    BTC_DAILY_DON20, BTC_SQUEEZE_DON14, DEDICATED_PROFILES, DOGE_DON10_RSI, ETH_WIDE_ST_DON14, SOL_DAILY_ST30,
     dedicated_setup, dedicated_signal_candidate,
 )
 
@@ -24,11 +24,13 @@ def test_default_live_strategies_match_d3_and_d6_is_selectable_for_btc():
         "BTC-USDT-SWAP": BTC_SQUEEZE_DON14,
         "ETH-USDT-SWAP": ETH_WIDE_ST_DON14,
         "SOL-USDT-SWAP": SOL_DAILY_ST30,
+        "DOGE-USDT-SWAP": DOGE_DON10_RSI,
     }
     assert BTC_SQUEEZE_DON14 in ALLOWED_STRATEGIES["BTC-USDT-SWAP"]
     assert BTC_DAILY_DON20 in ALLOWED_STRATEGIES["BTC-USDT-SWAP"]
     assert ETH_WIDE_ST_DON14 in ALLOWED_STRATEGIES["ETH-USDT-SWAP"]
     assert SOL_DAILY_ST30 in ALLOWED_STRATEGIES["SOL-USDT-SWAP"]
+    assert ALLOWED_STRATEGIES["DOGE-USDT-SWAP"] == (DOGE_DON10_RSI,)
 
 
 def test_btc_d3_squeeze_release_and_btc_d6_donchian20():
@@ -291,3 +293,71 @@ def test_sol_short_caps_take_profit_positive_enforces_max_notional_and_allows_mi
     )
     assert okx_issue is None
     assert okx_cand["contracts"] * okx_cand["entry"] <= 1000.0 * float(DEDICATED_PROFILES[BTC_SQUEEZE_DON14].max_notional_multiple) + 1e-6
+
+
+def test_doge_donchian_needs_a_fresh_daily_breakout_and_low_adx():
+    end = 20000 * TIMEFRAMES["1d"]
+    for sign, side in ((1, "long"), (-1, "short")):
+        daily = _bars("1d", 160, end, step=0)
+        for j, row in enumerate(daily):
+            row[1:5] = [price + (j % 2) for price in row[1:5]]
+        h4 = _bars("4h", 160, end)
+        windows = {"1d": daily, "4h": h4}
+        assert dedicated_setup(windows, DOGE_DON10_RSI)["strategy"] is None
+        daily[-1][1:5] = [price + sign * 3 for price in daily[-1][1:5]]
+        setup = dedicated_setup(windows, DOGE_DON10_RSI)
+        assert (setup["engine"], setup["side"], setup["closed_at"]) == ("doge_1d_don10", side, end)
+        assert setup["stop_atr"] == 1.5 and setup["hold_minutes"] == 21 * 1440
+        later = _bars("4h", 160, end + TIMEFRAMES["4h"])
+        assert dedicated_setup(windows | {"4h": later}, DOGE_DON10_RSI)["strategy"] is None
+        daily[-2][1:5] = [price + sign * 2 for price in daily[-2][1:5]]
+        assert dedicated_setup(windows, DOGE_DON10_RSI)["engine"] != "doge_1d_don10"
+        trend = _bars("1d", 160, end, step=sign * 0.1)
+        trend[-1][1:5] = [price + sign * 3 for price in trend[-1][1:5]]
+        assert dedicated_setup(windows | {"1d": trend}, DOGE_DON10_RSI)["strategy"] is None
+
+
+def test_doge_daily_recovery_takes_priority_and_limits_market_exposure():
+    from spot_agent.wechat_research import signal_message
+
+    end = 20000 * TIMEFRAMES["1d"]
+    rules = BinanceRules(*map(Decimal, ("0.00001", "1", "1", "30000000", "5")))
+    for sign, side in ((1, "long"), (-1, "short")):
+        windows = _sol_reversal(end, sign, 1.5)
+        h4 = _bars("4h", 160, end, step=sign * 0.1)
+        h4[-1][1:5] = [price - sign * 1.5 for price in h4[-1][1:5]]
+        windows["4h"] = h4
+        setup = dedicated_setup(windows, DOGE_DON10_RSI)
+        assert (setup["engine"], setup["side"]) == ("doge_1d_rsi_recovery", side)
+        assert setup["trailing_atr"] == 2.8 and setup["hold_minutes"] == 35 * 1440
+        assert setup["engines"][2]["side"] == setup["engines"][2]["trend"] != "mixed"
+        assert sum(e["active"] for e in setup["engines"]) == 1
+        now = end + 60000
+        quote = {"bid": 0.12344, "ask": 0.12346, "last": 0.12345, "ticker_at": now}
+        plan, issue = dedicated_signal_candidate("DOGE-USDT-SWAP", DOGE_DON10_RSI, setup, quote, rules, now, binance=True)
+        assert issue is None and plan["leverage"] == 5
+        assert plan["risk_percent"] == 4.5 and plan["max_notional_multiple"] == 0.5
+        assert 0 < sign * (plan["entry"] - plan["stop_loss"]) <= plan["entry"] * 0.085 + 0.00001
+        assert sign * (plan["take_profit"] - plan["entry"]) > 0
+        assert plan["take_profit"] > 0
+        message = signal_message(plan | {"instrument": "DOGE-USDT-SWAP", "execution_mode": "demo"})
+        assert "DOGE 日线区间突破" in message and "1D 低波动 RSI 回穿" in message
+        assert "单笔风险上限 4.5% × 5 倍" in message and "钱包余额的 0.5 倍" in message
+
+
+def test_doge_h4_recovery_needs_daily_ema_alignment():
+    daily_end = 20000 * TIMEFRAMES["1d"]
+    end = daily_end + TIMEFRAMES["4h"]
+    for sign, side in ((1, "long"), (-1, "short")):
+        h4 = _bars("4h", 160, end, step=-sign * 0.1)
+        daily = _bars("1d", 160, daily_end, step=sign * 0.1)
+        windows = {"1d": daily, "4h": h4}
+        assert dedicated_setup(windows, DOGE_DON10_RSI)["strategy"] is None
+        h4[-1][1:5] = [price + sign * 1.5 for price in h4[-1][1:5]]
+        setup = dedicated_setup(windows, DOGE_DON10_RSI)
+        assert (setup["engine"], setup["side"]) == ("doge_4h_rsi_recovery", side)
+        assert setup["closed_at"] == end and setup["timeframe"] == "4h"
+        assert setup["stop_atr"] == 2 and setup["trailing_atr"] == 3
+        assert setup["hold_minutes"] == 10 * 1440 and setup["cooldown_minutes"] == 720
+        opposite = _bars("1d", 160, daily_end, step=-sign * 0.1)
+        assert dedicated_setup(windows | {"1d": opposite}, DOGE_DON10_RSI)["strategy"] is None

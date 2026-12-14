@@ -20,7 +20,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import __version__
 from .account_api import AccountReader, router as account_router
 from .agent import AgentError, arun_agent, model_configured
-from .binance_monitor import binance_monitors
+from .binance_monitor import DOGE_INSTRUMENT, binance_monitors
 from .binance_sdk import BinanceSettings
 from .contracts import AnalyzeInput, ImportInput, InsightInput, PortfolioInput
 from .market import MarketFrame
@@ -77,8 +77,9 @@ async def lifespan(app):
         bridge.start()
         try:
             if binance.mode != "off":
-                for monitor in monitors.values():
-                    monitor.start("signals" if binance.trading else "observe")
+                for instrument, monitor in monitors.items():
+                    observe_doge = binance.mode == "live" and instrument == DOGE_INSTRUMENT
+                    monitor.start("signals" if binance.trading and not observe_doge else "observe")
             for instrument, options in autostart.items():
                 monitors[instrument].start(options.mode, options.strategy)
             yield

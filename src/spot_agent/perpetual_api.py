@@ -3,14 +3,14 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-Instrument = Literal["BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP"]
-INSTRUMENTS = ("BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP")
+Instrument = Literal["BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP", "DOGE-USDT-SWAP"]
+INSTRUMENTS = ("BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP", "DOGE-USDT-SWAP")
 router = APIRouter(prefix="/api/perpetual", tags=["永续合约"])
 
 
 class MonitorOptions(BaseModel):
     mode: Literal["observe", "signals"] = "observe"
-    strategy: Literal["all", "eth_compression_short", "btc_trend_reclaim", "dual_trend_engine", "macro_a1_aggressive", "macro_a1_steady", "auto_regime_router", "btc_squeeze_don14", "btc_daily_don20", "eth_wide_st_don14", "sol_daily_st30"] = "all"
+    strategy: Literal["all", "eth_compression_short", "btc_trend_reclaim", "dual_trend_engine", "macro_a1_aggressive", "macro_a1_steady", "auto_regime_router", "btc_squeeze_don14", "btc_daily_don20", "eth_wide_st_don14", "sol_daily_st30", "doge_don10_rsi"] = "all"
 
 
 @router.get("/{instrument}")

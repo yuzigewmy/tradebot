@@ -36,7 +36,7 @@ def test_binance_sizes_to_market_lot_and_checks_min_notional_at_mark():
     async def wire(path):
         assert path == "/fapi/v1/exchangeInfo"
         return {"symbols": [{"symbol": symbol, "status": "TRADING", "contractType": "PERPETUAL",
-                             "marginAsset": "USDT", "filters": filters} for symbol in ("BTCUSDT", "ETHUSDT", "SOLUSDT")]}
+                             "marginAsset": "USDT", "filters": filters} for symbol in ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT")]}
 
     market.get = wire
     rules = asyncio.run(market.rules())["BTC-USDT-SWAP"]
@@ -1015,5 +1015,35 @@ def test_protect_retry_429_rollback_4116_lag_and_pending_stop_sent_at_refresh(tm
             with pytest.raises(BinanceError, match="timeout"):
                 await worker.place_pending_stop(D("0.1"), D("2050"))
             assert worker.state["pending_stop"]["sent_at"] == clock[0]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode, doge_mode, other_mode", [
+    ("live", "observe", "signals"), ("demo", "signals", "signals"), ("quotes", "observe", "observe"),
+])
+def test_doge_live_entries_require_manual_start(tmp_path, monkeypatch, mode, doge_mode, other_mode):
+    from contextlib import asynccontextmanager
+
+    from fastapi import FastAPI
+
+    from spot_agent import api
+    from spot_agent.binance_monitor import DOGE_INSTRUMENT, STRATEGIES
+
+    started = {}
+
+    @asynccontextmanager
+    async def runtime(directory, settings, on_signal, on_trade):
+        yield {inst: SimpleNamespace(model_client=None, start=lambda mode, key=inst: started.update({key: mode}))
+               for inst in STRATEGIES}
+
+    monkeypatch.setattr(api.BinanceSettings, "from_env", lambda: BinanceSettings(mode))
+    monkeypatch.setattr(api, "binance_monitors", runtime)
+    monkeypatch.setattr(api, "ROOT", tmp_path)
+    monkeypatch.setattr(api, "default_user_store_path", lambda: tmp_path / "users.json")
+
+    async def scenario():
+        async with api.lifespan(FastAPI()):
+            assert started == {inst: doge_mode if inst == DOGE_INSTRUMENT else other_mode for inst in api.INSTRUMENTS}
 
     asyncio.run(scenario())

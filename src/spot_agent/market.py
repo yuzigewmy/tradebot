@@ -99,6 +99,7 @@ DEMO_PROFILES = {
     "BTC/USDT": (42, 65000, 4),
     "ETH/USDT": (73, 2800, 6),
     "SOL/USDT": (97, 150, 8),
+    "DOGE/USDT": (109, 0.15, 14),
 }
 
 
