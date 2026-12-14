@@ -8,6 +8,8 @@ const strategies = {
   eth_wide_st_don14: "ETH 专属 D3/D6 · 4H宽超趋势 + 1D唐奇安14（15×）",
   sol_daily_st30: "SOL 日线超趋势 + 日线与 4H RSI 回穿（10×）",
   doge_don10_rsi: "DOGE 日线区间突破 + 双周期 RSI 回穿（5×）",
+  ada_daily_sweep: "ADA 日线 10 日假突破反转（5×）",
+  xrp_daily_bb: "XRP 日线布林带回归（5×）",
   auto_regime_router: "自动切换 A（强单边 S10·30× / 震荡 A1·15×）",
   dual_trend_engine: "S10 双引擎顺势（回踩 + 突破 · 30×）",
   macro_a1_aggressive: "A1 宏观双引擎 · 激进版（4H超趋势 + 1D唐奇安 · 15×）",
@@ -96,6 +98,8 @@ function renderSummary() {
     byId("margin-budget").nextElementSibling.textContent = "名义仓位上限为钱包余额的 1 倍";
   } else if (activeMarket.selected_strategy === "doge_don10_rsi") {
     byId("margin-budget").nextElementSibling.textContent = "名义仓位上限为钱包余额的 0.5 倍";
+  } else if (["ada_daily_sweep", "xrp_daily_bb"].includes(activeMarket.selected_strategy)) {
+    byId("margin-budget").nextElementSibling.textContent = "名义仓位上限为钱包余额的 0.25 倍";
   }
   byId("margin-budget").nextElementSibling.hidden = !enabled;
   byId("trade-leverage").nextElementSibling.hidden = !enabled;

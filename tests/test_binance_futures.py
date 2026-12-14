@@ -36,7 +36,7 @@ def test_binance_sizes_to_market_lot_and_checks_min_notional_at_mark():
     async def wire(path):
         assert path == "/fapi/v1/exchangeInfo"
         return {"symbols": [{"symbol": symbol, "status": "TRADING", "contractType": "PERPETUAL",
-                             "marginAsset": "USDT", "filters": filters} for symbol in ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT")]}
+                             "marginAsset": "USDT", "filters": filters} for symbol in ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "ADAUSDT", "XRPUSDT")]}
 
     market.get = wire
     rules = asyncio.run(market.rules())["BTC-USDT-SWAP"]
@@ -1019,16 +1019,16 @@ def test_protect_retry_429_rollback_4116_lag_and_pending_stop_sent_at_refresh(tm
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("mode, doge_mode, other_mode", [
+@pytest.mark.parametrize("mode, manual_mode, other_mode", [
     ("live", "observe", "signals"), ("demo", "signals", "signals"), ("quotes", "observe", "observe"),
 ])
-def test_doge_live_entries_require_manual_start(tmp_path, monkeypatch, mode, doge_mode, other_mode):
+def test_doge_ada_and_xrp_live_entries_require_manual_start(tmp_path, monkeypatch, mode, manual_mode, other_mode):
     from contextlib import asynccontextmanager
 
     from fastapi import FastAPI
 
     from spot_agent import api
-    from spot_agent.binance_monitor import DOGE_INSTRUMENT, STRATEGIES
+    from spot_agent.binance_monitor import ADA_INSTRUMENT, DOGE_INSTRUMENT, STRATEGIES, XRP_INSTRUMENT
 
     started = {}
 
@@ -1044,6 +1044,7 @@ def test_doge_live_entries_require_manual_start(tmp_path, monkeypatch, mode, dog
 
     async def scenario():
         async with api.lifespan(FastAPI()):
-            assert started == {inst: doge_mode if inst == DOGE_INSTRUMENT else other_mode for inst in api.INSTRUMENTS}
+            manual = (DOGE_INSTRUMENT, ADA_INSTRUMENT, XRP_INSTRUMENT)
+            assert started == {inst: manual_mode if inst in manual else other_mode for inst in api.INSTRUMENTS}
 
     asyncio.run(scenario())

@@ -4,8 +4,8 @@ from spot_agent.binance_market import BinanceRules
 from spot_agent.binance_monitor import ALLOWED_STRATEGIES, STRATEGIES
 from spot_agent.contracts import TIMEFRAMES
 from spot_agent.perpetual_dedicated import (
-    BTC_DAILY_DON20, BTC_SQUEEZE_DON14, DEDICATED_PROFILES, DOGE_DON10_RSI, ETH_WIDE_ST_DON14, SOL_DAILY_ST30,
-    dedicated_setup, dedicated_signal_candidate,
+    ADA_DAILY_SWEEP, BTC_DAILY_DON20, BTC_SQUEEZE_DON14, DEDICATED_PROFILES, DOGE_DON10_RSI, ETH_WIDE_ST_DON14, SOL_DAILY_ST30,
+    XRP_DAILY_BB, dedicated_setup, dedicated_signal_candidate,
 )
 
 
@@ -25,12 +25,16 @@ def test_default_live_strategies_match_d3_and_d6_is_selectable_for_btc():
         "ETH-USDT-SWAP": ETH_WIDE_ST_DON14,
         "SOL-USDT-SWAP": SOL_DAILY_ST30,
         "DOGE-USDT-SWAP": DOGE_DON10_RSI,
+        "ADA-USDT-SWAP": ADA_DAILY_SWEEP,
+        "XRP-USDT-SWAP": XRP_DAILY_BB,
     }
     assert BTC_SQUEEZE_DON14 in ALLOWED_STRATEGIES["BTC-USDT-SWAP"]
     assert BTC_DAILY_DON20 in ALLOWED_STRATEGIES["BTC-USDT-SWAP"]
     assert ETH_WIDE_ST_DON14 in ALLOWED_STRATEGIES["ETH-USDT-SWAP"]
     assert SOL_DAILY_ST30 in ALLOWED_STRATEGIES["SOL-USDT-SWAP"]
     assert ALLOWED_STRATEGIES["DOGE-USDT-SWAP"] == (DOGE_DON10_RSI,)
+    assert ALLOWED_STRATEGIES["ADA-USDT-SWAP"] == (ADA_DAILY_SWEEP,)
+    assert ALLOWED_STRATEGIES["XRP-USDT-SWAP"] == (XRP_DAILY_BB,)
 
 
 def test_btc_d3_squeeze_release_and_btc_d6_donchian20():
@@ -361,3 +365,71 @@ def test_doge_h4_recovery_needs_daily_ema_alignment():
         assert setup["hold_minutes"] == 10 * 1440 and setup["cooldown_minutes"] == 720
         opposite = _bars("1d", 160, daily_end, step=-sign * 0.1)
         assert dedicated_setup(windows | {"1d": opposite}, DOGE_DON10_RSI)["strategy"] is None
+
+
+def test_ada_needs_a_sweep_and_reversal_candle_on_the_daily_close():
+    end = 20000 * TIMEFRAMES["1d"]
+    for sign, side in ((1, "long"), (-1, "short")):
+        daily = _bars("1d", 160, end, step=0)
+        windows = {"1d": daily, "4h": _bars("4h", 160, end)}
+        daily[-1][1] = 100 - sign * 0.3
+        assert dedicated_setup(windows, ADA_DAILY_SWEEP)["strategy"] is None
+        daily[-1][3 if sign == 1 else 2] = 100 - sign
+        setup = dedicated_setup(windows, ADA_DAILY_SWEEP)
+        assert (setup["engine"], setup["side"], setup["closed_at"]) == ("ada_1d_sweep", side, end)
+        assert setup["stop_atr"] == 0.75 and setup["trailing_atr"] == 2.8
+        later = _bars("4h", 160, end + TIMEFRAMES["4h"])
+        assert dedicated_setup(windows | {"4h": later}, ADA_DAILY_SWEEP)["strategy"] is None
+        daily[-1][1] = 100 + sign * 0.3
+        assert dedicated_setup(windows, ADA_DAILY_SWEEP)["strategy"] is None
+        daily[-1][1] = 100 - sign * 0.9
+        daily[-1][4] = 100 - sign * 0.7
+        assert dedicated_setup(windows, ADA_DAILY_SWEEP)["strategy"] is None
+
+
+def test_xrp_needs_a_fresh_close_back_inside_the_bands():
+    end = 20000 * TIMEFRAMES["1d"]
+    for sign, side in ((1, "long"), (-1, "short")):
+        daily = _bars("1d", 160, end, step=0)
+        windows = {"1d": daily, "4h": _bars("4h", 160, end)}
+        assert dedicated_setup(windows, XRP_DAILY_BB)["strategy"] is None
+        daily[-2][1:5] = [price - sign * 3 for price in daily[-2][1:5]]
+        setup = dedicated_setup(windows, XRP_DAILY_BB)
+        assert (setup["engine"], setup["side"], setup["closed_at"]) == ("xrp_1d_bb_reentry", side, end)
+        assert setup["stop_atr"] == 1 and setup["trailing_atr"] == 2
+        later = _bars("4h", 160, end + TIMEFRAMES["4h"])
+        assert dedicated_setup(windows | {"4h": later}, XRP_DAILY_BB)["strategy"] is None
+        daily[-1][1:5] = daily[-2][1:5]
+        assert dedicated_setup(windows, XRP_DAILY_BB)["strategy"] is None
+        daily[-1][1:5] = [price + sign * 6 for price in daily[-1][1:5]]
+        assert dedicated_setup(windows, XRP_DAILY_BB)["strategy"] is None
+
+
+def test_daily_reversals_skip_strong_trends_and_cap_order_size():
+    from spot_agent.wechat_research import signal_message
+
+    end = 20000 * TIMEFRAMES["1d"]
+    h4 = _bars("4h", 160, end)
+    for strategy, asset, step in ((ADA_DAILY_SWEEP, "ADA", "1"), (XRP_DAILY_BB, "XRP", "0.1")):
+        for slope in (0.1, 0):
+            daily = _bars("1d", 160, end, step=slope)
+            if strategy == ADA_DAILY_SWEEP:
+                daily[-1][3] = daily[-11][3] - 1
+            else:
+                daily[-2][1:5] = [price - 3 for price in daily[-2][1:5]]
+                daily[-1][1:5] = daily[-10][1:5]
+            setup = dedicated_setup({"1d": daily, "4h": h4}, strategy)
+            assert setup["side"] == "long"
+            assert setup["strategy"] == (None if slope else strategy)
+        instrument = f"{asset}-USDT-SWAP"
+        rules = BinanceRules(*map(Decimal, ("0.0001", step, step, "2000000", "5")))
+        now = end + 60000
+        quote = {"bid": 0.4999, "ask": 0.5001, "last": 0.5, "ticker_at": now}
+        plan, issue = dedicated_signal_candidate(instrument, strategy, setup, quote, rules, now, binance=True)
+        assert issue is None and plan["leverage"] == 5
+        assert plan["risk_percent"] == 2.25 and plan["max_notional_multiple"] == 0.25
+        assert plan["entry_at"] == now and plan["exit_at"] == now + 35 * TIMEFRAMES["1d"]
+        assert plan["stop_loss"] < plan["entry"] < plan["take_profit"]
+        assert plan["cooldown_minutes"] == 1440 and plan["breakeven_r"] == 1.5
+        message = signal_message(plan | {"instrument": instrument, "execution_mode": "demo"})
+        assert setup["engines"][0]["label"] in message and "钱包余额的 0.25 倍" in message

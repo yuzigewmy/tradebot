@@ -35,6 +35,12 @@ DOGE_CHANNEL, DOGE_MAX_ADX = 10, 25
 DOGE_QUIET_DAYS = 60
 DOGE_RSI_LONG, DOGE_RSI_SHORT = 45, 55
 DOGE_H4_PERIOD, DOGE_H4_LONG, DOGE_H4_SHORT = 21, 35, 65
+ADA_DAILY_SWEEP = "ada_daily_sweep"
+ADA_SWEEP_ENGINE = "ada_1d_sweep"
+ADA_CHANNEL, ADA_MAX_ADX = 10, 30
+XRP_DAILY_BB = "xrp_daily_bb"
+XRP_BB_ENGINE = "xrp_1d_bb_reentry"
+XRP_BB_PERIOD, XRP_BB_DEVIATIONS, XRP_MAX_ADX = 20, 1.5, 25
 
 DEDICATED_VERSION = "perpetual-dedicated/v1"
 
@@ -67,6 +73,11 @@ DOGE_RSI_BRACKETS = Brackets(1.0, 12.0, 35 * 24 * 60, 2.8)
 DOGE_H4_BRACKETS = Brackets(2.0, 10.0, 10 * 24 * 60, 3.0)
 DOGE_BREAKEVEN_R = 1.5
 DOGE_DAILY_COOLDOWN, DOGE_H4_COOLDOWN = 24 * 60, 12 * 60
+
+ADA_SWEEP_BRACKETS = Brackets(0.75, 12.0, 35 * 24 * 60, 2.8)
+XRP_BB_BRACKETS = Brackets(1.0, 12.0, 35 * 24 * 60, 2.0)
+REVERSAL_BREAKEVEN_R = 1.5
+REVERSAL_COOLDOWN = 24 * 60
 
 
 @dataclass(frozen=True)
@@ -113,6 +124,18 @@ DEDICATED_PROFILES = {
         "单笔风险上限 4.5%，5 倍逐仓，名义仓位上限为钱包余额的 0.5 倍，止损上限 8.5%。",
         Decimal("5"), Decimal("4.5"), Decimal("0.5"), 0.085,
     ),
+    ADA_DAILY_SWEEP: DedicatedProfile(
+        ADA_DAILY_SWEEP, "ADA-USDT-SWAP", "ADA 日线 10 日假突破反转",
+        "日线 ADX(14) 不超过 30，跌破前 10 日低点后收回并收阳做多，突破前 10 日高点后回落并收阴做空。"
+        "单笔风险上限 2.25%，5 倍逐仓，名义仓位上限为钱包余额的 0.25 倍，止损上限 8.5%。",
+        Decimal("5"), Decimal("2.25"), Decimal("0.25"), 0.085,
+    ),
+    XRP_DAILY_BB: DedicatedProfile(
+        XRP_DAILY_BB, "XRP-USDT-SWAP", "XRP 日线布林带回归",
+        "日线 ADX(14) 不超过 25，收盘价从布林带(20,1.5) 下轨下方回穿下轨做多，从上轨上方回穿上轨做空。"
+        "单笔风险上限 2.25%，5 倍逐仓，名义仓位上限为钱包余额的 0.25 倍，止损上限 8.5%。",
+        Decimal("5"), Decimal("2.25"), Decimal("0.25"), 0.085,
+    ),
 }
 DEDICATED_STRATEGIES = tuple(DEDICATED_PROFILES)
 
@@ -140,6 +163,12 @@ def _policy_id(profile):
         terms[DOGE_RSI_ENGINE] = [DOGE_QUIET_DAYS, DOGE_RSI_LONG, DOGE_RSI_SHORT, asdict(DOGE_RSI_BRACKETS)]
         terms[DOGE_H4_ENGINE] = [DOGE_H4_PERIOD, DOGE_H4_LONG, DOGE_H4_SHORT, "1d_ema50", asdict(DOGE_H4_BRACKETS)]
         terms["doge_exits"] = [DOGE_BREAKEVEN_R, DOGE_DAILY_COOLDOWN, DOGE_H4_COOLDOWN]
+    if profile.strategy == ADA_DAILY_SWEEP:
+        terms[ADA_SWEEP_ENGINE] = [ADA_CHANNEL, ADA_MAX_ADX, asdict(ADA_SWEEP_BRACKETS),
+                                   REVERSAL_BREAKEVEN_R, REVERSAL_COOLDOWN]
+    if profile.strategy == XRP_DAILY_BB:
+        terms[XRP_BB_ENGINE] = [XRP_BB_PERIOD, XRP_BB_DEVIATIONS, XRP_MAX_ADX, asdict(XRP_BB_BRACKETS),
+                               REVERSAL_BREAKEVEN_R, REVERSAL_COOLDOWN]
     return hashlib.sha256(json.dumps(terms, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -245,12 +274,52 @@ def _doge_setup(d1, h4):
     }
 
 
+def _daily_reversal_setup(d1, h4, strategy):
+    daily_at = int(d1["times"][-1])
+    high, low, close = d1["high"], d1["low"], d1["close"]
+    adx, atr = float(d1["adx"][-1]), float(d1["atr"][-1])
+    side = "mixed"
+    if strategy == ADA_DAILY_SWEEP:
+        engine, label, max_adx = ADA_SWEEP_ENGINE, "1D 10 日假突破反转", ADA_MAX_ADX
+        brackets = ADA_SWEEP_BRACKETS
+        upper, lower = max(high[-ADA_CHANNEL - 1:-1]), min(low[-ADA_CHANNEL - 1:-1])
+        if low[-1] < lower < close[-1] and close[-1] > d1["opening"][-1]:
+            side = "long"
+        elif high[-1] > upper > close[-1] and close[-1] < d1["opening"][-1]:
+            side = "short"
+    else:
+        engine, label, max_adx = XRP_BB_ENGINE, "1D 布林带回归", XRP_MAX_ADX
+        brackets = XRP_BB_BRACKETS
+        up, _, down = talib.BBANDS(close, XRP_BB_PERIOD, XRP_BB_DEVIATIONS, XRP_BB_DEVIATIONS)
+        upper, lower = up[-1], down[-1]
+        if close[-2] < down[-2] and lower <= close[-1] <= upper:
+            side = "long"
+        elif close[-2] > up[-2] and lower <= close[-1] <= upper:
+            side = "short"
+    active = daily_at == int(h4["times"][-1]) and atr > 0 and adx <= max_adx and side != "mixed"
+    anchor = low[-1] if side == "long" else high[-1]
+    return {
+        "strategy": strategy if active else None, "engine": engine if active else None, "side": side,
+        "timeframe": "1d", "closed_at": daily_at, "close": float(close[-1]), "atr": atr,
+        "stop_anchor": _stop_anchor(anchor, float(close[-1]), side),
+        "breakeven_r": REVERSAL_BREAKEVEN_R, "trailing_atr": brackets.trailing_atr,
+        "target_r": brackets.target_r, "stop_atr": brackets.stop_atr, "hold_minutes": brackets.hold,
+        "cooldown_minutes": REVERSAL_COOLDOWN,
+        "engines": [
+            {"engine": engine, "label": label, "timeframe": "1d", "side": side, "closed_at": daily_at,
+             "adx": adx, "max_adx": max_adx, "lower": float(lower), "upper": float(upper), "active": active},
+        ],
+    }
+
+
 def dedicated_setup(windows, strategy):
     """Evaluate a dedicated strategy on closed 4H/1D windows."""
     h4 = _frame(windows["4h"], "4h")
     d1 = _frame(windows["1d"], "1d")
     if strategy == DOGE_DON10_RSI:
         return _doge_setup(d1, h4)
+    if strategy in (ADA_DAILY_SWEEP, XRP_DAILY_BB):
+        return _daily_reversal_setup(d1, h4, strategy)
     h4_closed = int(h4["times"][-1])
     h4_atr = float(h4["atr"][-1])
     h4_atr_ok = np.isfinite(h4_atr) and h4_atr > 0

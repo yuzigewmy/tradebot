@@ -10,7 +10,7 @@ import aiohttp
 from .perpetual_market import HISTORY_LIMIT, MarketError, now_ms
 
 SYMBOLS = {"BTC-USDT-SWAP": "BTCUSDT", "ETH-USDT-SWAP": "ETHUSDT", "SOL-USDT-SWAP": "SOLUSDT",
-           "DOGE-USDT-SWAP": "DOGEUSDT"}
+           "DOGE-USDT-SWAP": "DOGEUSDT", "ADA-USDT-SWAP": "ADAUSDT", "XRP-USDT-SWAP": "XRPUSDT"}
 DEMO_URL = "https://demo-fapi.binance.com"
 LIVE_URL = "https://fapi.binance.com"
 
