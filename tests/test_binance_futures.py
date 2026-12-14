@@ -68,6 +68,35 @@ def test_sdk_reads_usdt_wallet_balance_when_preparing_each_order(monkeypatch):
         sdk.prepare("ETHUSDT")
 
 
+def test_altcoin_order_budgets_fit_a_sixty_usdt_wallet(monkeypatch):
+    from spot_agent.binance_monitor import STRATEGIES
+    from spot_agent.perpetual_dedicated import DEDICATED_PROFILES
+    from spot_agent.perpetual_paper import FEE_RATE, SLIPPAGE
+
+    sdk = BinanceFutures(BinanceSettings("demo", "test-key", "test-secret"))
+
+    def response(method, **params):
+        if method == "futures_account_balance_v3":
+            return [{"asset": "USDT", "balance": "60", "availableBalance": "4"}]
+        if method == "symbol_configuration":
+            return [{"marginType": "ISOLATED", "leverage": 15, "isAutoAddMargin": False, "maxNotionalValue": "7500"}]
+        assert method in {"position_information_v3", "current_all_open_orders", "current_all_algo_open_orders"}
+        return []
+
+    monkeypatch.setattr(sdk, "request", response)
+    for asset, price, step in (("DOGE", "0.12", "1"), ("ADA", "0.5", "1"), ("XRP", "2.5", "0.1")):
+        profile = DEDICATED_PROFILES[STRATEGIES[f"{asset}-USDT-SWAP"]]
+        rules = BinanceRules(D("0.0001"), D(step), D(step), D("2000000"), D("5"))
+        for stop in (D("0.01"), D(str(profile.max_stop_pct))):
+            unit = stop + 2 * (FEE_RATE + SLIPPAGE)
+            margin, budget = sdk.prepare_risk(asset + "USDT", int(profile.leverage), unit,
+                                              profile.risk_percent, profile.max_notional_multiple)
+            assert budget == min(D("60"), D("1.8") / unit)
+            assert margin == budget / 15
+            qty = rules.quantity(D(price), budget, sizing_price=D(price))
+            assert D("5") <= qty * D(price) <= budget
+
+
 def test_binance_signal_does_not_filter_depth_using_the_paper_budget(tmp_path):
     from spot_agent.binance_monitor import BinanceMonitor
     from spot_agent.perpetual_btc import BTC_POLICY

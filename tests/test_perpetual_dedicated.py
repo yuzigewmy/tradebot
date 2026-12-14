@@ -328,43 +328,53 @@ def test_doge_daily_recovery_takes_priority_and_limits_market_exposure():
     rules = BinanceRules(*map(Decimal, ("0.00001", "1", "1", "30000000", "5")))
     for sign, side in ((1, "long"), (-1, "short")):
         windows = _sol_reversal(end, sign, 1.5)
-        h4 = _bars("4h", 160, end, step=sign * 0.1)
-        h4[-1][1:5] = [price - sign * 1.5 for price in h4[-1][1:5]]
+        h4 = _bars("4h", 160, end, step=-sign * 0.1)
+        h4[-1][1:5] = [price + sign * 2 for price in h4[-1][1:5]]
         windows["4h"] = h4
         setup = dedicated_setup(windows, DOGE_DON10_RSI)
         assert (setup["engine"], setup["side"]) == ("doge_1d_rsi_recovery", side)
         assert setup["trailing_atr"] == 2.8 and setup["hold_minutes"] == 35 * 1440
-        assert setup["engines"][2]["side"] == setup["engines"][2]["trend"] != "mixed"
+        assert setup["engines"][2]["side"] == side
         assert sum(e["active"] for e in setup["engines"]) == 1
         now = end + 60000
         quote = {"bid": 0.12344, "ask": 0.12346, "last": 0.12345, "ticker_at": now}
         plan, issue = dedicated_signal_candidate("DOGE-USDT-SWAP", DOGE_DON10_RSI, setup, quote, rules, now, binance=True)
-        assert issue is None and plan["leverage"] == 5
-        assert plan["risk_percent"] == 4.5 and plan["max_notional_multiple"] == 0.5
-        assert 0 < sign * (plan["entry"] - plan["stop_loss"]) <= plan["entry"] * 0.085 + 0.00001
+        assert issue is None and plan["leverage"] == 15
+        assert plan["risk_percent"] == 3 and plan["max_notional_multiple"] == 1
+        assert 0 < sign * (plan["entry"] - plan["stop_loss"]) <= plan["entry"] * 0.05 + 0.00001
         assert sign * (plan["take_profit"] - plan["entry"]) > 0
         assert plan["take_profit"] > 0
         message = signal_message(plan | {"instrument": "DOGE-USDT-SWAP", "execution_mode": "demo"})
         assert "DOGE 日线区间突破" in message and "1D 低波动 RSI 回穿" in message
-        assert "单笔风险上限 4.5% × 5 倍" in message and "钱包余额的 0.5 倍" in message
+        assert "单笔风险上限 3% × 15 倍" in message and "钱包余额的 1 倍" in message
 
 
-def test_doge_h4_recovery_needs_daily_ema_alignment():
+def test_altcoin_h4_entries_require_a_fresh_cross_and_the_daily_filter():
+    from spot_agent.wechat_research import ENGINES
+
     daily_end = 20000 * TIMEFRAMES["1d"]
     end = daily_end + TIMEFRAMES["4h"]
-    for sign, side in ((1, "long"), (-1, "short")):
-        h4 = _bars("4h", 160, end, step=-sign * 0.1)
-        daily = _bars("1d", 160, daily_end, step=sign * 0.1)
-        windows = {"1d": daily, "4h": h4}
-        assert dedicated_setup(windows, DOGE_DON10_RSI)["strategy"] is None
-        h4[-1][1:5] = [price + sign * 1.5 for price in h4[-1][1:5]]
-        setup = dedicated_setup(windows, DOGE_DON10_RSI)
-        assert (setup["engine"], setup["side"]) == ("doge_4h_rsi_recovery", side)
-        assert setup["closed_at"] == end and setup["timeframe"] == "4h"
-        assert setup["stop_atr"] == 2 and setup["trailing_atr"] == 3
-        assert setup["hold_minutes"] == 10 * 1440 and setup["cooldown_minutes"] == 720
-        opposite = _bars("1d", 160, daily_end, step=-sign * 0.1)
-        assert dedicated_setup(windows | {"1d": opposite}, DOGE_DON10_RSI)["strategy"] is None
+    quiet = _sol_reversal(daily_end, 1, 0)["1d"]
+    flat = _bars("1d", 160, daily_end, step=0)
+    strong = _bars("1d", 160, daily_end, step=-0.1)
+    for strategy, engine, daily, jump, trail, target, days in (
+        (DOGE_DON10_RSI, "doge_4h_rsi_momentum", quiet, 2, 2.5, 8, 5),
+        (ADA_DAILY_SWEEP, "ada_4h_rsi_recovery", strong, 0.9, 3.5, 10, 10),
+        (XRP_DAILY_BB, "xrp_4h_rsi_recovery", quiet, 1.3, 3.5, 10, 10),
+    ):
+        for sign, side in ((1, "long"), (-1, "short")):
+            h4 = _bars("4h", 160, end, step=-sign * 0.1)
+            windows = {"1d": daily, "4h": h4}
+            assert dedicated_setup(windows, strategy)["strategy"] is None
+            h4[-1][1:5] = [price + sign * jump for price in h4[-1][1:5]]
+            setup = dedicated_setup(windows, strategy)
+            assert (setup["engine"], setup["side"]) == (engine, side)
+            assert setup["engines"][-1]["label"] == ENGINES[engine]
+            assert setup["closed_at"] == end and setup["timeframe"] == "4h"
+            assert setup["stop_atr"] == 1.5 and setup["trailing_atr"] == trail
+            assert setup["target_r"] == target and setup["hold_minutes"] == days * 1440
+            assert setup["cooldown_minutes"] == 720 and setup["breakeven_r"] == 1.5
+            assert dedicated_setup(windows | {"1d": flat}, strategy)["strategy"] is None
 
 
 def test_ada_needs_a_sweep_and_reversal_candle_on_the_daily_close():
@@ -405,6 +415,20 @@ def test_xrp_needs_a_fresh_close_back_inside_the_bands():
         assert dedicated_setup(windows, XRP_DAILY_BB)["strategy"] is None
 
 
+def test_xrp_daily_reentry_precedes_an_opposing_four_hour_recovery():
+    end = 20000 * TIMEFRAMES["1d"]
+    daily = _bars("1d", 160, end, step=0, spread=2.5)
+    for row in daily[-30:]:
+        row[2:4] = [100.6, 99.4]
+    daily[-2][1:5] = [price - 3 for price in daily[-2][1:5]]
+    h4 = _bars("4h", 160, end, step=0.1)
+    h4[-1][1:5] = [price - 1.3 for price in h4[-1][1:5]]
+    setup = dedicated_setup({"1d": daily, "4h": h4}, XRP_DAILY_BB)
+    assert setup["engines"][1]["ready"] and setup["engines"][1]["side"] == "short"
+    assert [item["active"] for item in setup["engines"]] == [True, False]
+    assert (setup["engine"], setup["side"], setup["timeframe"]) == ("xrp_1d_bb_reentry", "long", "1d")
+
+
 def test_daily_reversals_skip_strong_trends_and_cap_order_size():
     from spot_agent.wechat_research import signal_message
 
@@ -426,10 +450,10 @@ def test_daily_reversals_skip_strong_trends_and_cap_order_size():
         now = end + 60000
         quote = {"bid": 0.4999, "ask": 0.5001, "last": 0.5, "ticker_at": now}
         plan, issue = dedicated_signal_candidate(instrument, strategy, setup, quote, rules, now, binance=True)
-        assert issue is None and plan["leverage"] == 5
-        assert plan["risk_percent"] == 2.25 and plan["max_notional_multiple"] == 0.25
+        assert issue is None and plan["leverage"] == 15
+        assert plan["risk_percent"] == 3 and plan["max_notional_multiple"] == 1
         assert plan["entry_at"] == now and plan["exit_at"] == now + 35 * TIMEFRAMES["1d"]
         assert plan["stop_loss"] < plan["entry"] < plan["take_profit"]
         assert plan["cooldown_minutes"] == 1440 and plan["breakeven_r"] == 1.5
         message = signal_message(plan | {"instrument": instrument, "execution_mode": "demo"})
-        assert setup["engines"][0]["label"] in message and "钱包余额的 0.25 倍" in message
+        assert setup["engines"][0]["label"] in message and "钱包余额的 1 倍" in message
