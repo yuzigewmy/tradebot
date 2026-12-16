@@ -147,7 +147,8 @@ class PerpetualMonitor:
         if strategy_changed:
             self.evaluation = None
             self.last_quote = None
-        if (mode, strategy) != (self.mode, self.selected_strategy):
+        if not self.running or (mode, strategy) != (self.mode, self.selected_strategy):
+            self.skip_through = self.now()
             self.invalidate_review("监控方式已切换")
             self.review_state = None
         self.mode, self.selected_strategy = mode, strategy
@@ -192,6 +193,7 @@ class PerpetualMonitor:
             except (aiohttp.ClientError, MarketError, TimeoutError) as error:
                 self.status = "reconnecting"
                 self.market_note = f"行情中断，正在重连（{type(error).__name__}）"
+                logger.warning("%s %s，上次计算收盘时间 %s", self.instrument, self.market_note, self.last_evaluated)
                 self.invalidate_review("行情已断开，候选作废")
                 await asyncio.sleep(3)
 
@@ -218,6 +220,12 @@ class PerpetualMonitor:
         end = self.bars["1m"][-1][0] + MINUTE
         if end <= self.last_evaluated:
             return
+        dedicated = self.selected_strategy in DEDICATED_STRATEGIES
+        if dedicated and self.mode == "signals":
+            # Daily closes also fall on a 4h boundary. Replay the missed close with its original candles.
+            boundary = end // TIMEFRAMES["4h"] * TIMEFRAMES["4h"]
+            if max(self.last_evaluated, self.skip_through) < boundary and end < boundary + MINUTE + FIXED_ENTRY_WINDOW:
+                end = boundary
         timeframes = {"1m", "15m", "1h"}
         if self.fixed_policy:
             timeframes.add("30m")
@@ -242,21 +250,33 @@ class PerpetualMonitor:
             analysis["setup"] = macro_a1_setup(windows, self.selected_strategy)
         elif self.selected_strategy == AUTO_REGIME_STRATEGY:
             analysis["setup"] = auto_regime_setup(windows)
-        elif self.selected_strategy in DEDICATED_STRATEGIES:
+        elif dedicated:
             analysis["setup"] = dedicated_setup(windows, self.selected_strategy)
         setup = analysis["setup"]
         self.evaluation = {"closed_at": end, **analysis}
         self.market_note = "策略已计算最新收盘 K 线"
         if self.mode == "observe":
             return
-        if not setup["strategy"] or initial or end <= self.skip_through or not -CLOCK_SKEW_MS <= self.now() - end < MINUTE:
+        if not setup["strategy"] or end <= self.skip_through:
             return
         if self.selected_strategy not in ("all", setup["strategy"]):
             return
+        if self.fixed_policy and end != setup["closed_at"]:
+            return
+        if dedicated:
+            if self.review_state and self.review_state["closed_at"] == end and self.review_state["status"] != "discarded":
+                return
+            delay = self.now() - end
+            if not -CLOCK_SKEW_MS <= delay < MINUTE + FIXED_ENTRY_WINDOW:
+                logger.warning("%s 收盘 %s 超出信号窗口，延迟 %s ms", self.instrument, end, delay)
+                return
+            if initial or delay >= MINUTE:
+                logger.warning("%s 补检收盘信号 %s，延迟 %s ms", self.instrument, end, delay)
+        elif initial or not -CLOCK_SKEW_MS <= self.now() - end < MINUTE:
+            return
         if self.fixed_policy:
-            if end == setup["closed_at"]:
-                trigger = setup["timeframe"] if self.selected_strategy in (BTC_STRATEGY, DUAL_STRATEGY, AUTO_REGIME_STRATEGY, *MACRO_STRATEGIES, *DEDICATED_STRATEGIES) else "30m"
-                self.queue_review(end, windows[trigger][-1], analysis, "等待收盘后一分钟的入场盘口")
+            trigger = setup["timeframe"] if self.selected_strategy in (BTC_STRATEGY, DUAL_STRATEGY, AUTO_REGIME_STRATEGY, *MACRO_STRATEGIES, *DEDICATED_STRATEGIES) else "30m"
+            self.queue_review(end, windows[trigger][-1], analysis, "等待收盘后一分钟的入场盘口")
             return
         _, policy_id, _ = PROFILES[self.profile]
         last = next((row["closed_at"] for row in self.journal.for_instrument(self.instrument) if row["policy_id"] == policy_id), None)
@@ -280,10 +300,13 @@ class PerpetualMonitor:
                 continue
             try:
                 await self.review(job)
+                if self.latest_job is job and self.selected_strategy in DEDICATED_STRATEGIES and self.review_state["status"] == "wait":
+                    logger.warning("%s 收盘 %s 未发布信号（%s）", self.instrument, job["closed_at"], self.review_state["note"])
             except (aiohttp.ClientError, httpx.HTTPError, AgentError, MarketError, TimeoutError, ValidationError) as error:
                 if self.latest_job is job:
                     reason = str(error) if isinstance(error, (AgentError, MarketError)) else type(error).__name__
                     self.review_state.update(status="error", note=f"本次研判未完成（{reason}）")
+                    logger.warning("%s 收盘 %s 复核失败（%s）", self.instrument, job["closed_at"], reason)
 
     def now(self):
         return now_ms()

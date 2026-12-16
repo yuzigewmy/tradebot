@@ -67,7 +67,6 @@ class BinanceMonitor(PerpetualMonitor):
         self.tick = self.rules.tick
         clock = self.market.now()
         synced_at = clock
-        self.skip_through = clock
         self.last_evaluated = 0
         self.bars, self.forming = {}, {}
         await self.refresh(clock - 1200, limit=HISTORY_LIMIT)

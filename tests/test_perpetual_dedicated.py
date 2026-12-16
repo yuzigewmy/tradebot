@@ -1,12 +1,17 @@
+import asyncio
 from decimal import Decimal
 
-from spot_agent.binance_market import BinanceRules
-from spot_agent.binance_monitor import ALLOWED_STRATEGIES, STRATEGIES
+import pytest
+
+from spot_agent.binance_market import BinanceMarket, BinanceRules
+from spot_agent.binance_monitor import ALLOWED_STRATEGIES, STRATEGIES, BinanceMonitor
+from spot_agent.binance_sdk import BinanceSettings
 from spot_agent.contracts import TIMEFRAMES
 from spot_agent.perpetual_dedicated import (
     ADA_DAILY_SWEEP, BTC_DAILY_DON20, BTC_SQUEEZE_DON14, DEDICATED_PROFILES, DOGE_DON10_RSI, ETH_WIDE_ST_DON14, SOL_DAILY_ST30,
     XRP_DAILY_BB, dedicated_setup, dedicated_signal_candidate,
 )
+from spot_agent.perpetual_monitor import SignalJournal
 
 
 def _bars(timeframe, count, end, *, start_price=100.0, step=0.4, spread=0.6):
@@ -17,6 +22,85 @@ def _bars(timeframe, count, end, *, start_price=100.0, step=0.4, spread=0.6):
         p = start_price + i * step
         rows.append([ts, p - 0.1, p + spread, p - spread, p, 100.0])
     return rows
+
+
+@pytest.mark.parametrize("case", ["late", "reconnect", "interrupted", "near_expiry", "expired", "startup", "switch"])
+def test_dedicated_close_recovery_keeps_original_window_and_publishes_once(tmp_path, monkeypatch, case):
+    end = 20000 * TIMEFRAMES["1d"]
+    minute = TIMEFRAMES["1m"]
+    market = BinanceMarket(None, "demo")
+    published = []
+    journal = SignalJournal(tmp_path / "signals.jsonl", published.append)
+    rules = BinanceRules(*map(Decimal, ("0.1", "0.001", "0.001", "100", "5")))
+    monitor = BinanceMonitor("ETH-USDT-SWAP", market, None, journal, BinanceSettings("demo"), rules)
+    bars = {tf: _bars(tf, 165, end) for tf in monitor.channels.values()}
+    bars["4h"] = _bars("4h", 165, end, start_price=180, step=-0.2, spread=0.4)
+    base = bars["4h"][-2][4]
+    bars["4h"][-1][1:5] = [base, base + 15, base - 0.2, base + 14]
+    bars["1m"] += _bars("1m", 2, end + 2 * minute, start_price=999)
+    now = end - 5000
+
+    async def candles(instrument, tf, as_of, *, limit):
+        if case == "late" and tf == "4h" and now < end + minute:
+            as_of = end - 1
+        return [row for row in bars[tf] if row[0] + TIMEFRAMES[tf] <= as_of][-limit:], None
+
+    async def quote(instrument):
+        return {"bid": 160, "ask": 160.1, "mark": 160, "last": 160, "ticker_at": now}
+
+    async def sync_clock(*, signing):
+        pass
+
+    async def disconnect(delay):
+        raise TimeoutError
+
+    monkeypatch.setattr(market, "now", lambda: now)
+    monkeypatch.setattr(market, "candles", candles)
+    monkeypatch.setattr(market, "quote", quote)
+    monkeypatch.setattr(market, "sync_clock", sync_clock)
+    monkeypatch.setattr(asyncio, "sleep", disconnect)
+
+    async def scenario():
+        nonlocal now
+        monitor.task = asyncio.current_task()
+        if case == "startup":
+            now = end + 65000
+        monitor.start("observe" if case == "switch" else "signals")
+        with pytest.raises(TimeoutError):
+            await monitor.stream()
+        if case in ("late", "interrupted"):
+            now = end + 3000
+            await monitor.refresh(now, limit=3)
+            monitor.evaluate()
+            assert monitor.review_requested.is_set() == (case == "interrupted")
+        now = end + {"near_expiry": 169000, "expired": 180000}.get(case, 65000)
+        if case == "late":
+            await monitor.refresh(now, limit=3)
+            monitor.evaluate()
+        else:
+            monitor.status = "reconnecting"
+            monitor.invalidate_review("行情已断开")
+            if case == "switch":
+                monitor.start("signals")
+            with pytest.raises(TimeoutError):
+                await monitor.stream()
+        if case in ("expired", "startup", "switch"):
+            assert not monitor.review_requested.is_set()
+            return
+        assert monitor.review_requested.is_set()
+        job = monitor.latest_job
+        assert job["closed_at"] == job["context"]["1m"]["closed_at"] == end
+        assert job["trigger_candle"] == bars["4h"][-1]
+        await monitor.review(job)
+        signal, = published
+        assert (signal["entry_at"], signal["expires_at"], signal["published_at"]) == (end + minute, end + 3 * minute, now)
+        monitor.invalidate_review("行情已断开")
+        monitor.status = "reconnecting"
+        with pytest.raises(TimeoutError):
+            await monitor.stream()
+        assert not monitor.review_requested.is_set()
+
+    asyncio.run(scenario())
 
 
 def test_default_live_strategies_match_d3_and_d6_is_selectable_for_btc():
