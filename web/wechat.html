@@ -11,7 +11,7 @@
   <script>try{const u=new URLSearchParams(location.search).get("theme"),t=u==="light"||u==="dark"?u:localStorage.getItem("tb_theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t;}catch{}</script>
   <link rel="stylesheet" href="/static/styles.css?v=7">
   <link rel="stylesheet" href="/static/wechat.css?v=6">
-  <script defer src="/static/wechat.js?v=4"></script>
+  <script defer src="/static/wechat.js?v=5"></script>
   <script defer src="/static/auth-nav.js?v=4"></script>
 </head>
 <body>
@@ -74,7 +74,7 @@
           <h2>常用对话指令与推送遥测</h2>
           <span class="quiet">点击指令可一键复制</span>
         </div>
-        <p>机器人仅响应已绑定管理员私聊。启用<a href="/perpetual">永续监控</a>后，新签发的有效信号与币安实盘结案回执将实时投递至该会话。</p>
+        <p>机器人仅响应已绑定管理员私聊。启用<a href="/perpetual">永续监控</a>后，系统会推送开仓信号和交易回执。微信拒收可能导致延迟，请留意信号有效期。</p>
 
         <div class="wechat-examples" role="list" aria-label="快捷指令示例">
           <code role="listitem" tabindex="0" data-copy="查看当前六币自动交易运行状态">查看当前六币自动交易运行状态</code>

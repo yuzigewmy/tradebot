@@ -15,9 +15,10 @@ CLIENT_VERSION = str(2 * 65536 + 4 * 256 + 10)
 
 
 class ILinkError(RuntimeError):
-    def __init__(self, message, *, expired=False):
+    def __init__(self, message, *, expired=False, code=None):
         super().__init__(message)
         self.expired = expired
+        self.code = code
 
 
 def wechat_url(value):
@@ -113,7 +114,7 @@ class ILink:
             reply = Reply.model_validate_json(response.content)
             code = reply.errcode or reply.ret
             if code:
-                raise ILinkError(f"微信接口返回 {code}", expired=code == -14)
+                raise ILinkError(f"微信接口返回 {code}", expired=code == -14, code=code)
             return schema.model_validate_json(response.content)
         except ValidationError:
             raise ILinkError("微信接口响应格式有误") from None

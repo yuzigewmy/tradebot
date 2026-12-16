@@ -44,7 +44,8 @@ function render(state) {
   byId("verify-form").hidden = state.pairing !== "verification";
 
   let note = state.pair_note || "生成二维码后，用手机微信扫一扫授权。";
-  if (bound) note = state.has_context ? "可以在微信里对话并接收信号。" : "已绑定。请在微信里给机器人发一条消息。";
+  if (bound) note = state.has_context ? "已收到私聊。微信可能限制长时间未互动的会话推送。" : "已绑定。请在微信里给机器人发一条消息。";
+  if (bound && state.push_rejected) note = "微信拒收了通知（-2），系统会自动重试。给机器人发私聊后会立即重试。";
   if (state.connection === "expired" && !state.qr_available) note = "请生成新二维码重新绑定。";
   byId("binding-note").textContent = note;
   const delivery = state.last_delivery;

@@ -100,7 +100,9 @@ function renderSummary() {
   byId("margin-budget").nextElementSibling.hidden = !enabled;
   byId("trade-leverage").nextElementSibling.hidden = !enabled;
   const waitingForChat = wechat.connection === "online" && !wechat.has_context;
-  label("wechat-state", waitingForChat ? ["等待首次私聊", "waiting"] : wechatLabels[wechat.connection]);
+  const pushRejected = wechat.connection === "online" && wechat.push_rejected;
+  label("wechat-state", pushRejected ? ["微信拒收，重试中", "error"] :
+    waitingForChat ? ["等待首次私聊", "waiting"] : wechatLabels[wechat.connection]);
   const delivery = wechat.last_delivery;
   byId("wechat-delivery").textContent = delivery
     ? `${clock.format(delivery.at)} · ${delivery.status === "sent" ? "接口已接收" : "投递失败"}`

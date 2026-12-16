@@ -28,6 +28,7 @@ NETWORK_ERRORS = (ILinkError, httpx.RequestError, httpx.InvalidURL)
 DELIVERY_ERRORS = (*NETWORK_ERRORS, TimeoutError)
 MAX_PENDING_REPLIES = 64
 MAX_TRADE_ILINK_RETRIES = 5
+WECHAT_RETRY_MS = (5_000, 15_000, 60_000, 300_000)
 
 
 class Binding(BaseModel):
@@ -145,8 +146,13 @@ class WechatBridge:
             connection = "offline"
         else:
             connection = self.transport
+        rejected = state is not None and any(
+            not item["delivered"] and item["owner"] == state.owner and item.get("push_retries")
+            for item in self.trade_outbox.values()
+        )
         return {
             "connection": connection, "pairing": self.pairing, "pair_note": self.pair_note,
+            "push_rejected": rejected,
             "qr_available": self.qr is not None, "has_context": bool(state and state.context and not state.expired),
             "last_poll": self.last_poll, "last_owner_message": self.last_owner_message, "last_delivery": self.delivery,
         }
@@ -343,16 +349,29 @@ class WechatBridge:
                     if delivery["owner"] is None:
                         delivery["owner"] = state.owner
                         dump(self.trade_path, self.trade_outbox)
+                    context = state.context
                     try:
                         async with asyncio.timeout(timeout):
-                            await self.ilink.send_text(state.base, state.token, state.owner, state.context,
+                            await self.ilink.send_text(state.base, state.token, state.owner, context,
                                                        client_id("trade", notice.key), notice.text)
                     except DELIVERY_ERRORS as error:
                         if isinstance(error, ILinkError) and error.expired:
                             self.expire(state)
                             return
                         self.delivery = {"at": now_ms(), "status": "failed", "instrument": notice.instrument}
-                        log.warning("微信持仓通知 %s 待重试（%s）", notice.key, type(error).__name__)
+                        log.warning("微信持仓通知 %s 待重试（%s）", notice.key,
+                                    str(error) if isinstance(error, ILinkError) else type(error).__name__)
+                        if isinstance(error, ILinkError) and error.code == -2:
+                            # Conversation refusals do not count towards the bad-message retry limit.
+                            if context != state.context:
+                                continue
+                            retries = delivery.get("push_retries", 0)
+                            if retries < len(WECHAT_RETRY_MS):
+                                retries += 1
+                                delivery["push_retries"] = retries
+                                dump(self.trade_path, self.trade_outbox)
+                            self.entry_retry_at[notice.key] = now_ms() + WECHAT_RETRY_MS[retries - 1]
+                            continue
                         if notice.kind == "entry_signal" or isinstance(error, ILinkError):
                             attempts = self.trade_failures.get(notice.key, 0) + 1
                             self.trade_failures[notice.key] = attempts
@@ -371,6 +390,7 @@ class WechatBridge:
                         break
                     self.entry_retry_at.pop(notice.key, None)
                     self.trade_failures.pop(notice.key, None)
+                    delivery.pop("push_retries", None)
                     delivery["delivered"] = True
                     dump(self.trade_path, self.trade_outbox)
                     self.delivery = {"at": now_ms(), "status": "sent", "instrument": notice.instrument}

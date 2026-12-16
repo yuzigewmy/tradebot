@@ -173,7 +173,7 @@ def test_wechat_keeps_rejected_signal_ahead_of_failure_without_blocking_other_tr
 
         async def send(*args):
             if rejected and "开仓信号" in args[-1]:
-                raise ILinkError("微信接口返回 -2")
+                raise ILinkError("微信接口返回 -2", code=-2)
             sent.append(args[-1].splitlines()[-1])
 
         stub = SimpleNamespace(send_text=send)
@@ -191,6 +191,95 @@ def test_wechat_keeps_rejected_signal_ahead_of_failure_without_blocking_other_tr
         await asyncio.sleep(0)
         await restored.close()
         assert sent == ["其他交易", "开仓信号", "开仓失败"]
+
+    asyncio.run(scenario())
+
+
+def test_wechat_prepare_failed_keeps_result_and_retries_without_owner_message(tmp_path, monkeypatch):
+    from spot_agent.perpetual_trade import TradeNotice
+    from spot_agent.wechat_bridge import Binding, MAX_TRADE_ILINK_RETRIES
+
+    async def scenario():
+        store = BindingStore(tmp_path / "wechat" / "binding.json")
+        store.save(Binding(base=BASE_URL, owner="owner", token="mock", context="ctx"))
+        attempts = []
+        now = 100_000
+        monkeypatch.setattr("spot_agent.wechat_bridge.now_ms", lambda: now)
+
+        def wire(request):
+            msg = json.loads(request.content)["msg"]
+            attempts.append((msg["client_id"], msg["context_token"]))
+            if len(attempts) <= MAX_TRADE_ILINK_RETRIES:
+                return httpx.Response(200, json={"ret": -2, "errmsg": "prepare failed"})
+            return httpx.Response(200, json={"ret": 0})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(wire)) as session:
+            bridge = WechatBridge(ILink(session), store, None, None, None)
+            notice = TradeNotice("t1", "closed", "BTC-USDT-SWAP", "失败", "模拟拒单")
+            bridge.publish_trade(notice)
+
+            async def attempt():
+                bridge.trade_task = asyncio.create_task(bridge.deliver_trades(bridge.binding))
+                await asyncio.sleep(0)
+                await bridge.close()
+
+            for count, delay in enumerate([5, 15, 60, 300, 300], 1):
+                await attempt()
+                assert not json.loads(bridge.trade_path.read_text())[notice.key]["delivered"]
+                assert bridge.view()["push_rejected"] and not bridge.binding.expired
+                now += delay * 1000 - 1
+                await attempt()
+                assert len(attempts) == count
+                now += 1
+            await attempt()
+            assert len(attempts) == MAX_TRADE_ILINK_RETRIES + 1 and len(set(attempts)) == 1
+            assert bridge.trade_outbox[notice.key]["delivered"] and not bridge.view()["push_rejected"]
+
+    asyncio.run(scenario())
+
+
+def test_wechat_context_refresh_wakes_rejected_signal_before_result_after_restart(tmp_path):
+    from spot_agent.perpetual_trade import TradeNotice
+    from spot_agent.wechat_bridge import Binding
+    from spot_agent.wechat_ilink import Message
+
+    async def scenario():
+        store = BindingStore(tmp_path / "wechat" / "binding.json")
+        store.save(Binding(base=BASE_URL, owner="owner", token="mock", context="old"))
+        sent = []
+        finished = asyncio.Event()
+
+        async def answer(text, conversation):
+            return "收到"
+
+        def wire(request):
+            msg = json.loads(request.content)["msg"]
+            if msg["context_token"] == "old":
+                return httpx.Response(200, json={"errcode": -2})
+            if msg["client_id"].startswith("spot-trade-"):
+                sent.append(msg["item_list"][0]["text_item"]["text"].splitlines()[-1])
+                if len(sent) == 2:
+                    finished.set()
+            return httpx.Response(200, json={"ret": 0})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(wire)) as session:
+            bridge = WechatBridge(ILink(session), store, answer, None, None)
+            for kind, text in [("entry_signal", "开仓信号"), ("closed", "模拟拒单")]:
+                bridge.publish_trade(TradeNotice("t1", kind, "BTC-USDT-SWAP", "模拟", text))
+            bridge.trade_task = asyncio.create_task(bridge.deliver_trades(bridge.binding))
+            await asyncio.sleep(0)
+            await bridge.close()
+            restored = WechatBridge(ILink(session), store, answer, None, None)
+            assert restored.view()["push_rejected"] and not sent
+            restored.trade_task = asyncio.create_task(restored.deliver_trades(restored.binding))
+            await asyncio.sleep(0)
+            await restored.reply(restored.binding, Message(seq=1, from_user_id="owner", context_token="new"))
+            try:
+                await asyncio.wait_for(finished.wait(), 1)
+            finally:
+                await restored.close()
+            assert sent == ["开仓信号", "模拟拒单"]
+            assert not restored.view()["push_rejected"]
 
     asyncio.run(scenario())
 
