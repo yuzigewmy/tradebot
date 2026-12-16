@@ -52,7 +52,10 @@ async def lifespan(app):
 
     def forward_signal(signal):
         if bridge is not None:
-            bridge.publish(signal)
+            try:
+                bridge.publish(signal)
+            except OSError:
+                logger.exception("微信开仓信号写盘失败（%s）", signal["id"])
 
     def forward_trade(notice):
         if bridge is not None:

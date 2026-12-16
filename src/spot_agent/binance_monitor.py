@@ -202,8 +202,8 @@ async def binance_monitors(directory, settings, on_signal, on_trade):
             executor = BinanceExecutor(settings, market, rules, ledger, on_trade, model)
 
             def publish(signal):
-                executor.enqueue(signal)
                 on_signal(signal)
+                executor.enqueue(signal)
 
             journal = SignalJournal(journal_path, publish, follow_trades=True, track_unsettled=False)
             monitors = {inst: BinanceMonitor(inst, market, model, journal, settings, rules[inst], ledger) for inst in STRATEGIES}

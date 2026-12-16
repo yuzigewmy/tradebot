@@ -123,6 +123,78 @@ def test_binance_signal_reaches_owner_after_trade_finishes_and_service_restarts(
     assert sent[1] == "trade-example\n失败\n限价未成交。"
 
 
+def test_binance_signal_is_persisted_before_executor_rejects_entry(tmp_path, monkeypatch):
+    from spot_agent import binance_monitor
+    from spot_agent.binance_sdk import BinanceSettings
+    from spot_agent.perpetual_trade import TradeNotice
+
+    bridge = WechatBridge(None, BindingStore(tmp_path / "wechat" / "binding.json"), None, signal_message, None)
+
+    async def ready(*args, **kwargs):
+        return dict.fromkeys(binance_monitor.STRATEGIES)
+
+    async def account(self, operation):
+        assert operation == "account"
+        return "demo"
+
+    def reject(executor, signal):
+        key = signal["trade_agent_id"]
+        assert not json.loads(bridge.trade_path.read_text())[key + ":entry_signal"]["delivered"]
+        executor.notify(TradeNotice(key, "closed", signal["instrument"], "失败", "开仓被拒绝"))
+
+    monkeypatch.setattr(binance_monitor.BinanceMarket, "sync_clock", ready)
+    monkeypatch.setattr(binance_monitor.BinanceMarket, "rules", ready)
+    monkeypatch.setattr(binance_monitor.BinanceFutures, "call", account)
+    monkeypatch.setattr(binance_monitor.BinanceExecutor, "enqueue", reject)
+
+    async def scenario():
+        async with binance_monitor.binance_monitors(tmp_path, BinanceSettings("demo"), bridge.publish,
+                                                    bridge.publish_trade) as monitors:
+            monitors["BTC-USDT-SWAP"].journal.append({
+                "id": "demo", "instrument": "BTC-USDT-SWAP", "side": "long", "strategy": "btc_trend_reclaim",
+                "entry": 100, "stop_loss": 95, "take_profit": 120, "net_reward_risk": 4,
+                "published_at": 1000, "expires_at": 121000, "execution_mode": "demo", "exchange": "Binance",
+                "margin_percent": 25, "leverage": 30,
+            })
+        assert [v["notice"]["kind"] for v in bridge.trade_outbox.values()] == ["entry_signal", "closed"]
+
+    asyncio.run(scenario())
+
+
+def test_wechat_keeps_rejected_signal_ahead_of_failure_without_blocking_other_trades(tmp_path):
+    from spot_agent.perpetual_trade import TradeNotice
+    from spot_agent.wechat_bridge import Binding, MAX_TRADE_ILINK_RETRIES
+
+    async def scenario():
+        store = BindingStore(tmp_path / "wechat" / "binding.json")
+        store.save(Binding(base=BASE_URL, owner="owner", token="mock", context="ctx"))
+        sent = []
+        rejected = True
+
+        async def send(*args):
+            if rejected and "开仓信号" in args[-1]:
+                raise ILinkError("微信接口返回 -2")
+            sent.append(args[-1].splitlines()[-1])
+
+        stub = SimpleNamespace(send_text=send)
+        bridge = WechatBridge(stub, store, None, None, None)
+        for agent, kind, body in (("t1", "entry_signal", "开仓信号"), ("t1", "closed", "开仓失败"), ("t2", "closed", "其他交易")):
+            bridge.publish_trade(TradeNotice(agent, kind, "BTC-USDT-SWAP", "测试", body))
+        bridge.trade_failures["t1:entry_signal"] = MAX_TRADE_ILINK_RETRIES - 1
+        bridge.trade_task = asyncio.create_task(bridge.deliver_trades(bridge.binding))
+        await asyncio.sleep(0)
+        await bridge.close()
+        assert sent == ["其他交易"]
+        rejected = False
+        restored = WechatBridge(stub, store, None, None, None)
+        restored.trade_task = asyncio.create_task(restored.deliver_trades(restored.binding))
+        await asyncio.sleep(0)
+        await restored.close()
+        assert sent == ["其他交易", "开仓信号", "开仓失败"]
+
+    asyncio.run(scenario())
+
+
 def test_wechat_rejects_untrusted_host_and_detects_expired_token():
     calls = []
 

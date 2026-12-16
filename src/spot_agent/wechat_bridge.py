@@ -103,6 +103,7 @@ class WechatBridge:
         self.conversation = deque(maxlen=8)
         self.pending_replies: dict[str, str] = {}
         self.trade_failures: dict[str, int] = {}
+        self.entry_retry_at: dict[str, int] = {}
 
     def _on_task_done(self, name, task):
         if task.cancelled():
@@ -261,6 +262,7 @@ class WechatBridge:
         state.context = message.context_token
         self.last_owner_message = now_ms()
         self.store.save(state)
+        self.entry_retry_at.clear()
         self.trade_ready.set()
         text = self.pending_replies.get(key)
         if text is None:
@@ -326,6 +328,11 @@ class WechatBridge:
                     if delivery["delivered"] or delivery["owner"] not in (None, state.owner):
                         continue
                     notice = TradeNotice(**delivery["notice"])
+                    entry = self.trade_outbox.get(f"{notice.agent_id}:entry_signal")
+                    if notice.kind != "entry_signal" and entry is not None and not entry["delivered"]:
+                        continue
+                    if self.entry_retry_at.get(notice.key, 0) > now_ms():
+                        continue
                     timeout = 10
                     if notice.expires_at is not None:
                         timeout = min(timeout, (notice.expires_at - now_ms()) / 1000)
@@ -346,9 +353,14 @@ class WechatBridge:
                             return
                         self.delivery = {"at": now_ms(), "status": "failed", "instrument": notice.instrument}
                         log.warning("微信持仓通知 %s 待重试（%s）", notice.key, type(error).__name__)
-                        if isinstance(error, ILinkError):
+                        if notice.kind == "entry_signal" or isinstance(error, ILinkError):
                             attempts = self.trade_failures.get(notice.key, 0) + 1
                             self.trade_failures[notice.key] = attempts
+                            if notice.kind == "entry_signal":
+                                # Keep the signal queued without holding up unrelated trades.
+                                if attempts >= MAX_TRADE_ILINK_RETRIES:
+                                    self.entry_retry_at[notice.key] = now_ms() + 60_000
+                                continue
                             if attempts >= MAX_TRADE_ILINK_RETRIES:
                                 log.error("微信持仓通知 %s 连续协议拒绝 %d 次，已隔离放弃", notice.key, attempts)
                                 delivery["delivered"] = True
@@ -357,6 +369,7 @@ class WechatBridge:
                                 self.trade_failures.pop(notice.key, None)
                                 continue
                         break
+                    self.entry_retry_at.pop(notice.key, None)
                     self.trade_failures.pop(notice.key, None)
                     delivery["delivered"] = True
                     dump(self.trade_path, self.trade_outbox)
