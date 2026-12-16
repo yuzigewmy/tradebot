@@ -1,6 +1,7 @@
 """Run the selected perpetual strategies on Binance's public feed."""
 
 import asyncio
+import os
 import sqlite3
 from contextlib import asynccontextmanager, closing
 
@@ -169,7 +170,8 @@ class BinanceMonitor(PerpetualMonitor):
 
 @asynccontextmanager
 async def binance_monitors(directory, settings, on_signal, on_trade):
-    async with (aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5), trust_env=True) as client,
+    async with (aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5), trust_env=True,
+                                    proxy=os.getenv("BINANCE_PUBLIC_PROXY") or None) as client,
                 httpx.AsyncClient() as model):
         market = BinanceMarket(client, settings.mode)
         journal_path = directory / f"binance-{settings.mode}-signals.jsonl"

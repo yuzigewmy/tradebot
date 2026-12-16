@@ -10,6 +10,32 @@ from spot_agent.binance_sdk import BinanceError, BinanceFutures, BinanceSettings
 D = Decimal
 
 
+def test_public_market_proxy_is_separate_from_account_proxy(tmp_path, monkeypatch):
+    from spot_agent.binance_monitor import binance_monitors
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:17890")
+    monkeypatch.setenv("BINANCE_PUBLIC_PROXY", "http://127.0.0.1:17896")
+    proxies = []
+
+    async def wire(self, path, **params):
+        proxies.append(str(self.client._default_proxy))
+        return {"serverTime": self.now()}
+
+    async def rules(self):
+        from spot_agent.binance_monitor import STRATEGIES
+        return dict.fromkeys(STRATEGIES)
+
+    monkeypatch.setattr(BinanceMarket, "get", wire)
+    monkeypatch.setattr(BinanceMarket, "rules", rules)
+
+    async def check():
+        async with binance_monitors(tmp_path, BinanceSettings("quotes"), None, None) as monitors:
+            assert proxies == ["http://127.0.0.1:17896"]
+            assert monitors["BTC-USDT-SWAP"].market.client.trust_env
+
+    asyncio.run(check())
+
+
 def test_binance_warmup_does_not_promote_the_forming_kline():
     market = BinanceMarket(None, "demo")
     clock = 180_001
