@@ -20,6 +20,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import __version__
 from .account_api import AccountReader, router as account_router
 from .agent import AgentError, arun_agent, model_configured
+from .bark import push_signal as push_bark_signal
 from .binance_monitor import ADA_INSTRUMENT, DOGE_INSTRUMENT, XRP_INSTRUMENT, binance_monitors
 from .binance_sdk import BinanceSettings
 from .contracts import AnalyzeInput, ImportInput, InsightInput, PortfolioInput
@@ -49,8 +50,14 @@ async def lifespan(app):
                  if binance.mode == "off" else {})
 
     bridge = None
+    bark_key = os.getenv("BARK_DEVICE_KEY", "").strip()
+    bark_tasks = set()
 
     def forward_signal(signal):
+        if bark_key:
+            task = asyncio.create_task(push_bark_signal(bark_client, bark_key, signal))
+            bark_tasks.add(task)
+            task.add_done_callback(bark_tasks.discard)
         if bridge is not None:
             try:
                 bridge.publish(signal)
@@ -65,7 +72,8 @@ async def lifespan(app):
                 logger.exception("微信持仓通知写盘失败（%s）", notice.key)
 
     runtime = binance_monitors(ROOT / "data", binance, forward_signal, forward_trade)
-    async with httpx.AsyncClient() as wechat_client, httpx.AsyncClient() as insight_client, runtime as monitors:
+    async with (httpx.AsyncClient() as wechat_client, httpx.AsyncClient() as insight_client,
+                httpx.AsyncClient(timeout=5) as bark_client, runtime as monitors):
         user_store = UserStore(default_user_store_path())
         research = WechatResearch(monitors, monitors[INSTRUMENTS[0]].model_client, user_store=user_store)
         bridge = WechatBridge(ILink(wechat_client), BindingStore(ROOT / "data" / "wechat" / "binding.json"),
@@ -90,6 +98,7 @@ async def lifespan(app):
             app.state.insight_client = None
             app.state.wechat_research = None
             await bridge.close()
+            await asyncio.gather(*bark_tasks)
 
 
 MAX_CONCURRENT_INSIGHTS = 2
