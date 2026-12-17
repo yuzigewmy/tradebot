@@ -1,9 +1,12 @@
 """Run the selected perpetual strategies on Binance's public feed."""
 
 import asyncio
+import logging
 import os
 import sqlite3
-from contextlib import asynccontextmanager, closing
+import time
+from contextlib import asynccontextmanager, closing, suppress
+from statistics import median
 
 import aiohttp
 import httpx
@@ -19,12 +22,13 @@ from .perpetual_dedicated import (ADA_DAILY_SWEEP, BTC_DAILY_DON20, BTC_SQUEEZE_
 from .perpetual_dual import DUAL_STRATEGY, dual_signal_candidate
 from .perpetual_macro import (MACRO_A1_AGGRESSIVE, MACRO_A1_STEADY, MACRO_PROFILES,
                               MACRO_STRATEGIES, macro_a1_signal_candidate)
-from .perpetual_market import HISTORY_LIMIT, MarketError
+from .perpetual_market import HISTORY_LIMIT, TIMEFRAMES, MarketError
 from .perpetual_monitor import PerpetualMonitor, SignalJournal
-from .perpetual_regime_terms import LEVERAGE, fixed_signal_candidate
+from .perpetual_regime_terms import CLOCK_SKEW_MS, FIXED_ENTRY_WINDOW, LEVERAGE, fixed_signal_candidate
 from .perpetual_router import (AUTO_REGIME_STRATEGY, ROUTER_S10_RISK_PERCENT,
                                auto_regime_signal_candidate)
 
+log = logging.getLogger("uvicorn.error")
 SOL_INSTRUMENT = "SOL-USDT-SWAP"
 DOGE_INSTRUMENT = "DOGE-USDT-SWAP"
 ADA_INSTRUMENT = "ADA-USDT-SWAP"
@@ -168,12 +172,84 @@ class BinanceMonitor(PerpetualMonitor):
         return result
 
 
+async def probe_public_proxy(mode, proxy, now):
+    start = time.monotonic()
+    async with aiohttp.ClientSession(proxy=proxy, timeout=aiohttp.ClientTimeout(total=2)) as client:
+        probe = BinanceMarket(client, mode)
+        closed, _ = await probe.candles(BTC_INSTRUMENT, "4h", now(), limit=3)
+        quote = await probe.quote(BTC_INSTRUMENT)
+        interval = TIMEFRAMES["4h"]
+        checked_at = now()
+        if (not closed or closed[-1][0] != (checked_at // interval - 1) * interval
+                or abs(checked_at - quote["ticker_at"]) > CLOCK_SKEW_MS):
+            raise MarketError("币安预检行情过期")
+    return round((time.monotonic() - start) * 1000)
+
+
+async def preflight_window(market, mode, proxies, boundary):
+    samples = [[] for _ in proxies]
+    for lead in (180_000, 90_000, 30_000):
+        delay = boundary - lead - market.now()
+        if delay < 0:
+            continue
+        await asyncio.sleep(delay / 1000)
+        if market.now() >= boundary - 10_000:
+            return
+        results = await asyncio.gather(*(probe_public_proxy(mode, p, market.now) for p in proxies), return_exceptions=True)
+        for i, result in enumerate(results):
+            if isinstance(result, aiohttp.ClientResponseError) and result.status in (403, 418, 429):
+                log.warning("币安预检 HTTP %s，本轮保留默认行情线路", result.status)
+                return
+            if isinstance(result, (aiohttp.ClientError, MarketError, TimeoutError)):
+                log.warning("币安预检线路 %s 失败（%s）", i + 1, type(result).__name__)
+                result = None
+            elif isinstance(result, BaseException):
+                raise result
+            samples[i].append(result)
+    eligible = {}
+    for i, row in enumerate(samples):
+        passed = [ms for ms in row if ms is not None]
+        if len(passed) >= 2 and row[-1] is not None:
+            eligible[i] = (-len(passed), median(passed))
+    if eligible and market.now() < boundary:
+        best = min(eligible, key=eligible.get)
+        market.preferred_proxy = proxies[best]
+        log.info("币安收盘前预检 %s ms，采用行情线路 %s", samples, best + 1)
+    else:
+        log.info("币安收盘前预检 %s ms，保留默认行情线路", samples)
+
+
+async def preflight_loop(market, mode, proxies):
+    interval = TIMEFRAMES["4h"]
+    while True:
+        boundary = (market.now() // interval + 1) * interval
+        log.info("币安行情预检已排程，收盘时间 %s，候选线路 %s", boundary, len(proxies))
+        await preflight_window(market, mode, proxies, boundary)
+        await asyncio.sleep((boundary + TIMEFRAMES["1m"] + FIXED_ENTRY_WINDOW - market.now()) / 1000)
+        market.preferred_proxy = None
+
+
+@asynccontextmanager
+async def public_market(mode):
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5), trust_env=True,
+                                     proxy=os.getenv("BINANCE_PUBLIC_PROXY") or None) as client:
+        market = BinanceMarket(client, mode)
+        proxies = os.getenv("BINANCE_PUBLIC_PROXY_CANDIDATES", "").split()
+        if mode == "off" or not proxies:
+            yield market
+            return
+        task = asyncio.create_task(preflight_loop(market, mode, proxies))
+        try:
+            yield market
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
 @asynccontextmanager
 async def binance_monitors(directory, settings, on_signal, on_trade):
-    async with (aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5), trust_env=True,
-                                    proxy=os.getenv("BINANCE_PUBLIC_PROXY") or None) as client,
-                httpx.AsyncClient() as model):
-        market = BinanceMarket(client, settings.mode)
+    async with public_market(settings.mode) as market, httpx.AsyncClient() as model:
         journal_path = directory / f"binance-{settings.mode}-signals.jsonl"
         if not settings.trading:
             rules = None

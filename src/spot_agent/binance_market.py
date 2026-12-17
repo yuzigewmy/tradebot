@@ -1,6 +1,7 @@
 """Public Binance USDⓈ-M market data for the perpetual monitor."""
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_FLOOR
 from math import isfinite
@@ -13,6 +14,7 @@ SYMBOLS = {"BTC-USDT-SWAP": "BTCUSDT", "ETH-USDT-SWAP": "ETHUSDT", "SOL-USDT-SWA
            "DOGE-USDT-SWAP": "DOGEUSDT", "ADA-USDT-SWAP": "ADAUSDT", "XRP-USDT-SWAP": "XRPUSDT"}
 DEMO_URL = "https://demo-fapi.binance.com"
 LIVE_URL = "https://fapi.binance.com"
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -35,9 +37,24 @@ class BinanceMarket:
         self.client = client
         self.offset = 0
         self.base_url = DEMO_URL if mode == "demo" else LIVE_URL
+        self.preferred_proxy = None
 
     async def get(self, path, **params):
-        async with self.client.get(self.base_url + path, params=params) as response:
+        proxy = self.preferred_proxy
+        try:
+            return await self._request(path, params, proxy)
+        except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, aiohttp.ClientResponseError, TimeoutError) as exc:
+            if proxy is None or (isinstance(exc, aiohttp.ClientResponseError) and exc.status < 500):
+                raise
+            if self.preferred_proxy == proxy:
+                self.preferred_proxy = None
+                log.warning("币安优选行情线路中断（%s），恢复默认线路", type(exc).__name__)
+            return await self._request(path, params, None)
+
+    async def _request(self, path, params, proxy):
+        async with self.client.get(self.base_url + path, params=params, proxy=proxy) as response:
+            if response.status >= 400:
+                log.warning("币安公开行情 %s HTTP %s", path, response.status)
             response.raise_for_status()
             try:
                 return await response.json()

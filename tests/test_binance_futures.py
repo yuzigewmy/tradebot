@@ -2,12 +2,121 @@ import asyncio
 from decimal import Decimal
 from types import SimpleNamespace
 
+import aiohttp
 import pytest
 
 from spot_agent.binance_market import BinanceMarket, BinanceRules
 from spot_agent.binance_sdk import BinanceError, BinanceFutures, BinanceSettings
 
 D = Decimal
+
+
+@pytest.mark.parametrize("first,second,chosen", [
+    ([420, 410, 405], [210, 250, 220], "b"),
+    ([350, 345, 360], [80, None, 90], "a"),
+    ([110, 130, None], [None, 350, 330], "b"),
+    ([110, 120, None], [None, None, 180], None),
+    ([None, None, None], [None, None, None], None),
+])
+def test_preflight_prefers_reliable_recent_futures_data_before_each_close(monkeypatch, first, second, chosen):
+    from spot_agent import binance_monitor as monitor
+
+    boundary = 14_400_000
+    clock = 1_000
+    market = BinanceMarket(None, "demo")
+    market.now = lambda: clock
+    seen = []
+    readings = {"a": iter(first), "b": iter(second)}
+
+    async def sleep(seconds):
+        nonlocal clock
+        clock += round(seconds * 1000)
+
+    async def probe(mode, proxy, now):
+        assert mode == "demo"
+        seen.append((clock, proxy))
+        result = next(readings[proxy])
+        if result is None:
+            raise TimeoutError()
+        return result
+
+    monkeypatch.setattr(monitor.asyncio, "sleep", sleep)
+    monkeypatch.setattr(monitor, "probe_public_proxy", probe)
+    asyncio.run(monitor.preflight_window(market, "demo", ["a", "b"], boundary))
+    assert seen == [(boundary - lead, route) for lead in (180_000, 90_000, 30_000) for route in ("a", "b")]
+    assert market.preferred_proxy == chosen
+
+
+def test_preflight_stops_on_rate_limit_then_restores_default_after_next_window(monkeypatch):
+    from spot_agent import binance_monitor as monitor
+
+    interval = 14_400_000
+    clock = 0
+    market = BinanceMarket(None, "demo")
+    market.now = lambda: clock
+    timeline = []
+
+    async def sleep(seconds):
+        nonlocal clock
+        clock += round(seconds * 1000)
+        timeline.append((clock, market.preferred_proxy))
+        if clock > interval * 2 + 180_000:
+            raise asyncio.CancelledError()
+
+    async def probe(mode, proxy, now):
+        if now() < interval:
+            raise aiohttp.ClientResponseError(None, (), status=429)
+        return 200
+
+    monkeypatch.setattr(monitor.asyncio, "sleep", sleep)
+    monkeypatch.setattr(monitor, "probe_public_proxy", probe)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(monitor.preflight_loop(market, "demo", ["a"]))
+    assert timeline == [(interval - 180_000, None), (interval + 180_000, None),
+                        (2 * interval - 180_000, None), (2 * interval - 90_000, None),
+                        (2 * interval - 30_000, None), (2 * interval + 180_000, "a"),
+                        (3 * interval - 180_000, None)]
+
+
+@pytest.mark.parametrize("last_open,age", [(0, 100), (14_400_000, 5001)])
+def test_preflight_rejects_stale_futures_data(monkeypatch, last_open, age):
+    from spot_agent.binance_monitor import probe_public_proxy
+    from spot_agent.perpetual_market import MarketError
+
+    now = 3 * 14_400_000 - 30_000
+
+    async def candles(self, instrument, timeframe, as_of, *, limit):
+        assert (instrument, timeframe, as_of, limit) == ("BTC-USDT-SWAP", "4h", now, 3)
+        return [[last_open]], None
+
+    async def quote(self, instrument):
+        return {"ticker_at": now - age}
+
+    monkeypatch.setattr(BinanceMarket, "candles", candles)
+    monkeypatch.setattr(BinanceMarket, "quote", quote)
+    with pytest.raises(MarketError, match="过期"):
+        asyncio.run(probe_public_proxy("demo", "http://127.0.0.1:17891", lambda: now))
+
+
+@pytest.mark.parametrize("error,retry", [(TimeoutError(), True), (aiohttp.ClientConnectionError(), True),
+                                          (aiohttp.ClientResponseError(None, (), status=502), True),
+                                          (aiohttp.ClientResponseError(None, (), status=429), False)])
+def test_preferred_proxy_retries_only_public_network_failures(error, retry):
+    routes = []
+
+    def get(url, *, proxy, params):
+        assert url == "https://demo-fapi.binance.com/fapi/v1/time"
+        routes.append(proxy)
+        if proxy:
+            raise error
+        raise TimeoutError()
+
+    market = BinanceMarket(SimpleNamespace(get=get), "demo")
+    market.preferred_proxy = "candidate"
+    with pytest.raises(TimeoutError if retry else type(error)):
+        asyncio.run(market.clock())
+    assert routes == (["candidate", None] if retry else ["candidate"])
+    assert market.preferred_proxy == (None if retry else "candidate")
 
 
 def test_public_market_proxy_is_separate_from_account_proxy(tmp_path, monkeypatch):
