@@ -55,31 +55,46 @@ def time_label(ts):
     return datetime.fromtimestamp(ts / 1000, BEIJING).isoformat(timespec="seconds")
 
 
-def signal_message(signal):
-    hold = f"\n持仓截止　{time_label(signal['exit_at'])}（北京时间）" if "exit_at" in signal else ""
-    agent = f"\n跟踪子 agent　{signal['trade_agent_id']}" if "trade_agent_id" in signal else ""
-    position = f"\n模拟逐仓　{signal['margin_budget']} USDT × {signal['leverage']} 倍" if "margin_budget" in signal else ""
+def signal_title(signal):
+    asset = signal["instrument"].split("-")[0]
+    marker = "🟢" if signal["side"] == "long" else "🔴"
     exchange = signal.get("exchange", "Binance")
     if exchange == "Binance":
         mode = {"off": "待机", "quotes": "行情", "demo": "Demo", "live": "实盘"}.get(signal.get("execution_mode"), "行情")
+        exchange = f"币安 {mode}"
+    return f"{marker} {asset} {SIDES[signal['side']]}｜{exchange}开仓信号"
+
+
+def signal_prices(signal):
+    return (f"开仓参考　{signal['entry']:,} USDT\n"
+            f"止损价位　{signal['stop_loss']:,} USDT\n"
+            f"止盈价位　{signal['take_profit']:,} USDT")
+
+
+def signal_time(ts):
+    return datetime.fromtimestamp(ts / 1000, BEIJING).strftime("%m-%d %H:%M:%S")
+
+
+def signal_message(signal):
+    hold = f"\n持仓截止　　{signal_time(signal['exit_at'])}" if "exit_at" in signal else ""
+    agent = f"\n\n信号编号　{signal['trade_agent_id']}" if "trade_agent_id" in signal else ""
+    position = f"\n模拟逐仓　{signal['margin_budget']} USDT × {signal['leverage']} 倍" if "margin_budget" in signal else ""
+    if signal.get("exchange", "Binance") == "Binance":
         if signal["strategy"] in (SOL_DAILY_ST30, DOGE_DON10_RSI, ADA_DAILY_SWEEP, XRP_DAILY_BB) and "max_notional_multiple" in signal:
             position = (f"\n计划逐仓　单笔风险上限 {signal['risk_percent']:g}% × {signal['leverage']} 倍"
-                        f" · 名义仓位上限为钱包余额的 {signal['max_notional_multiple']:g} 倍")
+                        f"\n名义上限　钱包余额的 {signal['max_notional_multiple']:g} 倍")
         elif "risk_percent" in signal:
             position = f"\n计划逐仓　单笔风险 {signal['risk_percent']:g}% × {signal['leverage']} 倍"
         elif "margin_percent" in signal:
             position = f"\n计划逐仓　钱包余额的 {signal['margin_percent']}% × {signal['leverage']} 倍"
         elif "margin_budget" in signal:
             position = f"\n计划逐仓　{signal['margin_budget']} USDT × {signal['leverage']} 倍"
-        exchange = f"币安 {mode}"
-    engine = f"（{ENGINES[signal['engine']]}）" if signal.get("engine") in ENGINES else ""
-    return (f"【{exchange} 永续开仓信号】\n{signal['instrument']} · {SIDES[signal['side']]}\n"
-            f"策略　{STRATEGIES[signal['strategy']]}{engine}\n"
-            f"开仓参考　{signal['entry']} USDT\n"
-            f"止盈　{signal['take_profit']} USDT\n"
-            f"止损　{signal['stop_loss']} USDT\n"
-            f"费用后收益风险比　{signal['net_reward_risk']} R\n"
-            f"入场有效至　{time_label(signal['expires_at'])}（北京时间）{hold}{position}{agent}")
+    engine = f"\n触发条件　{ENGINES[signal['engine']]}" if signal.get("engine") in ENGINES else ""
+    return (f"{signal_title(signal)}\n\n{signal_prices(signal)}\n\n"
+            f"信号已发布，尚未确认成交\n"
+            f"入场有效至　{signal_time(signal['expires_at'])}（北京时间）{hold}\n\n"
+            f"开仓策略　{STRATEGIES[signal['strategy']]}{engine}{position}\n"
+            f"费后收益风险比　{signal['net_reward_risk']} R{agent}")
 
 
 class NoArguments(BaseModel):

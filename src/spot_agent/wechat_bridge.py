@@ -284,9 +284,8 @@ class WechatBridge:
 
     def publish(self, signal):
         if signal.get("execution_mode") in ("demo", "live"):
-            body = " · ".join(self.signal_text(signal).splitlines())
             self.publish_trade(TradeNotice(signal["trade_agent_id"], "entry_signal", signal["instrument"],
-                                           "信号已发布", body))
+                                           "信号已发布", self.signal_text(signal)))
             return
         if self.binding is None or self.binding.expired or not self.binding.context:
             return
@@ -352,8 +351,9 @@ class WechatBridge:
                     context = state.context
                     try:
                         async with asyncio.timeout(timeout):
+                            text = notice.body if notice.kind == "entry_signal" else notice.text
                             await self.ilink.send_text(state.base, state.token, state.owner, context,
-                                                       client_id("trade", notice.key), notice.text)
+                                                       client_id("trade", notice.key), text)
                     except DELIVERY_ERRORS as error:
                         if isinstance(error, ILinkError) and error.expired:
                             self.expire(state)

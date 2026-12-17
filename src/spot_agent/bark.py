@@ -1,12 +1,11 @@
 """One-way Bark notifications for newly published entry signals."""
 
-from datetime import datetime
 import logging
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from .wechat_research import BEIJING, SIDES, STRATEGIES
+from .wechat_research import STRATEGIES, signal_prices, signal_time, signal_title
 
 log = logging.getLogger(__name__)
 
@@ -17,15 +16,12 @@ class BarkReply(BaseModel):
 
 async def push_signal(client, device_key, signal):
     asset = signal["instrument"].split("-")[0]
-    mode = {"live": "实盘", "demo": "Demo", "quotes": "行情", "off": "待机"}[signal["execution_mode"]]
-    deadline = datetime.fromtimestamp(signal["expires_at"] / 1000, BEIJING)
-    title = f"Tradebot · {asset} {SIDES[signal['side']]} · {mode}开仓信号"
-    body = (f"参考价 {signal['entry']} USDT · 尚未确认成交\n"
-            f"止盈 {signal['take_profit']} · 止损 {signal['stop_loss']} USDT\n"
-            f"有效至 {deadline:%m-%d %H:%M:%S}（北京时间）\n"
-            f"{STRATEGIES[signal['strategy']]}")
+    title = signal_title(signal)
+    body = (f"{signal_prices(signal)}\n\n尚未确认成交\n"
+            f"入场有效至　{signal_time(signal['expires_at'])}（北京时间）\n"
+            f"开仓策略　{STRATEGIES[signal['strategy']]}")
     if "risk_percent" in signal:
-        body += f" · 计划风险上限 {signal['risk_percent']:g}% · {signal['leverage']}×"
+        body += f"\n风险上限　{signal['risk_percent']:g}% · 逐仓 {signal['leverage']}×"
     try:
         response = await client.post("https://api.day.app/push", json={
             "device_key": device_key, "title": title, "body": body, "group": "Tradebot", "level": "timeSensitive",

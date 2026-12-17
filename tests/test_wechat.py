@@ -73,7 +73,7 @@ def test_owner_qr_reply_and_live_signal_use_same_bound_context(tmp_path):
                 alert = sent[-1]
                 assert alert["to_user_id"] == "owner" and alert["context_token"] == "owner-context"
                 text = alert["item_list"][0]["text_item"]["text"]
-                assert all(x in text for x in ("做多", "100000.1", "100101.3", "99981.1", "有效至"))
+                assert all(x in text for x in ("做多", "100,000.1", "100,101.3", "99,981.1", "有效至"))
             finally:
                 await bridge.unlink()
             assert store.load() is None
@@ -118,8 +118,12 @@ def test_binance_signal_reaches_owner_after_trade_finishes_and_service_restarts(
                 await restored.close()
 
     asyncio.run(scenario())
-    assert sent[0].splitlines()[:2] == ["trade-example", "信号已发布"]
-    assert all(term in sent[0] for term in ("币安 实盘", "做多", "100000.1", "99000.0", "104000.0"))
+    assert sent[0].splitlines()[:6] == [
+        "🟢 BTC 做多｜币安 实盘开仓信号", "",
+        "开仓参考　100,000.1 USDT", "止损价位　99,000.0 USDT", "止盈价位　104,000.0 USDT", "",
+    ]
+    assert sent[0].count("trade-example") == 1 and sent[0].endswith("trade-example")
+    assert "尚未确认成交" in sent[0] and "入场有效至" in sent[0]
     assert sent[1] == "trade-example\n失败\n限价未成交。"
 
 
